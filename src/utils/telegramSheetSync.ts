@@ -19,7 +19,6 @@ export const CENTRAL_SPREADSHEET_URL =
   'https://docs.google.com/spreadsheets/d/1FAJLVZp_--2xhFt9eI7l3YXQKbi59FvSfrh9d7cZz4E/edit';
 
 export const PRESET_STUDENT_NAMES = [
-  'Celeste',
   'Daniel',
   'Daniela',
   'Lia',
