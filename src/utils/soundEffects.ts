@@ -65,98 +65,126 @@ export function useSoundEffects() {
 }
 
 /**
- * 4. 스피드 탭 정답: "띠링!" (맑은 2음 차임벨)
+ * Helper: Schedules a click-free oscillator tone that ramps smoothly to exact 0.0
+ * amplitude before stopping and disconnects nodes on end (prevents macOS CoreAudio "띡" pops).
+ */
+function scheduleCleanTone(
+  ctx: AudioContext,
+  params: {
+    freq: number;
+    startOffset: number;
+    duration: number;
+    peakGain: number;
+    type?: OscillatorType;
+  }
+): void {
+  const { freq, startOffset, duration, peakGain, type = 'sine' } = params;
+  const now = ctx.currentTime;
+  const t0 = now + startOffset;
+  const attackEnd = t0 + Math.min(0.016, duration * 0.25);
+  const expDecayEnd = t0 + Math.max(0.03, duration - 0.02);
+  const zeroEnd = t0 + duration;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+
+  // Start at true 0.0, smooth attack, exponential decay, then linear ramp to exact 0.0
+  gain.gain.setValueAtTime(0.0, t0);
+  gain.gain.linearRampToValueAtTime(peakGain, attackEnd);
+  gain.gain.exponentialRampToValueAtTime(0.0001, expDecayEnd);
+  gain.gain.linearRampToValueAtTime(0.0, zeroEnd);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc.onended = () => {
+    try {
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // ignore
+    }
+  };
+
+  osc.start(t0);
+  // Stop 10ms after gain has reached exact 0.0 so zero discontinuity can ever occur
+  osc.stop(zeroEnd + 0.01);
+}
+
+/**
+ * 4. 스피드 탭 정답: "띠링!" (맑은 2음 차임벨 — 230ms 내 완전 종료)
  */
 export function playSpeedCorrectSound(): void {
   if (!getSfxEnabled()) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
   const notes = [
-    { freq: 659.25, start: 0, dur: 0.14 }, // E5 ("띠-")
-    { freq: 987.77, start: 0.09, dur: 0.32 }, // B5 ("-링!")
+    { freq: 659.25, startOffset: 0.0, duration: 0.11 }, // E5 ("띠-")
+    { freq: 987.77, startOffset: 0.07, duration: 0.16 }, // B5 ("-링!")
   ];
 
-  notes.forEach(({ freq, start, dur }) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now + start);
-
-    gain.gain.setValueAtTime(0.001, now + start);
-    gain.gain.exponentialRampToValueAtTime(0.26, now + start + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now + start);
-    osc.stop(now + start + dur + 0.02);
+  notes.forEach(({ freq, startOffset, duration }) => {
+    scheduleCleanTone(ctx, {
+      freq,
+      startOffset,
+      duration,
+      peakGain: 0.22,
+      type: 'sine',
+    });
   });
 }
 
 /**
- * 5. 오답 효과음: "띠딕!" (낮은 2연타 버저음)
+ * 5. 오답 효과음: "띠딕!" (부드러운 2연타 버저음 — 240ms 내 완전 종료)
  */
 export function playWrongSound(): void {
   if (!getSfxEnabled()) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
   const tones = [
-    { freq: 311.13, start: 0, dur: 0.11 }, // D#4 ("띠-")
-    { freq: 233.08, start: 0.11, dur: 0.22 }, // A#3 ("-딕!")
+    { freq: 311.13, startOffset: 0.0, duration: 0.1 }, // D#4 ("띠-")
+    { freq: 233.08, startOffset: 0.09, duration: 0.15 }, // A#3 ("-딕!")
   ];
 
-  tones.forEach(({ freq, start, dur }) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, now + start);
-
-    gain.gain.setValueAtTime(0.001, now + start);
-    gain.gain.linearRampToValueAtTime(0.28, now + start + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now + start);
-    osc.stop(now + start + dur + 0.02);
+  tones.forEach(({ freq, startOffset, duration }) => {
+    scheduleCleanTone(ctx, {
+      freq,
+      startOffset,
+      duration,
+      peakGain: 0.22,
+      type: 'sine',
+    });
   });
 }
 
 /**
- * 6. 철자 탭 타이핑 정답: "띠링!"보다 한층 더 경쾌한 상승 아르페지오 차임 사운드
+ * 6. 철자 탭 타이핑 정답: 경쾌한 상승 아르페지오 차임 사운드 (290ms 내 완전 종료되어 TTS와 절대 겹치지 않음)
  */
 export function playWriteCorrectSound(): void {
   if (!getSfxEnabled()) return;
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
   const notes = [
-    { freq: 523.25, start: 0.0, dur: 0.14 }, // C5
-    { freq: 659.25, start: 0.06, dur: 0.16 }, // E5
-    { freq: 783.99, start: 0.12, dur: 0.2 }, // G5
-    { freq: 1046.5, start: 0.18, dur: 0.42 }, // C6
-    { freq: 1318.5, start: 0.24, dur: 0.45 }, // E6 sparkle
+    { freq: 523.25, startOffset: 0.0, duration: 0.1 }, // C5
+    { freq: 659.25, startOffset: 0.045, duration: 0.11 }, // E5
+    { freq: 783.99, startOffset: 0.09, duration: 0.12 }, // G5
+    { freq: 1046.5, startOffset: 0.135, duration: 0.15 }, // C6
   ];
 
-  notes.forEach(({ freq, start, dur }) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, now + start);
-
-    gain.gain.setValueAtTime(0.001, now + start);
-    gain.gain.exponentialRampToValueAtTime(0.24, now + start + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now + start);
-    osc.stop(now + start + dur + 0.02);
+  notes.forEach(({ freq, startOffset, duration }) => {
+    scheduleCleanTone(ctx, {
+      freq,
+      startOffset,
+      duration,
+      peakGain: 0.2,
+      type: 'sine',
+    });
   });
 }
 
@@ -170,70 +198,90 @@ export function playExamPassApplauseSound(): void {
 
   const now = ctx.currentTime;
 
-  // 1) Triumphant fanfare chord progression
+  // 1) Triumphant fanfare chord progression (zero-click envelope)
   const fanfare = [
-    { freq: 523.25, start: 0.0, dur: 0.18 }, // C5
-    { freq: 659.25, start: 0.12, dur: 0.18 }, // E5
-    { freq: 783.99, start: 0.24, dur: 0.18 }, // G5
-    { freq: 1046.5, start: 0.36, dur: 0.75 }, // C6
-    { freq: 783.99, start: 0.36, dur: 0.75 }, // G5 harmony
-    { freq: 1318.5, start: 0.52, dur: 0.85 }, // E6 top note
+    { freq: 523.25, startOffset: 0.0, duration: 0.18 }, // C5
+    { freq: 659.25, startOffset: 0.12, duration: 0.18 }, // E5
+    { freq: 783.99, startOffset: 0.24, duration: 0.18 }, // G5
+    { freq: 1046.5, startOffset: 0.36, duration: 0.72 }, // C6
+    { freq: 783.99, startOffset: 0.36, duration: 0.72 }, // G5 harmony
+    { freq: 1318.5, startOffset: 0.52, duration: 0.8 }, // E6 top note
   ];
 
-  fanfare.forEach(({ freq, start, dur }) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq, now + start);
-
-    gain.gain.setValueAtTime(0.001, now + start);
-    gain.gain.exponentialRampToValueAtTime(0.2, now + start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now + start);
-    osc.stop(now + start + dur + 0.02);
+  fanfare.forEach(({ freq, startOffset, duration }) => {
+    scheduleCleanTone(ctx, {
+      freq,
+      startOffset,
+      duration,
+      peakGain: 0.18,
+      type: 'sine',
+    });
   });
 
-  // 2) Synthesized multi-person applause bursts (filtered noise claps over 2.4s)
+  // 2) Synthesized multi-person applause bursts (filtered noise claps over 2.2s with zero-ending envelope)
   const bufferSize = Math.floor(ctx.sampleRate * 0.09);
   const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
   const output = noiseBuffer.getChannelData(0);
   for (let i = 0; i < bufferSize; i++) {
-    output[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.32));
+    // Windowed envelope that smoothly starts at 0 and reaches 0 at the end of the buffer
+    const windowEnv = Math.sin((Math.PI * i) / (bufferSize - 1));
+    output[i] =
+      (Math.random() * 2 - 1) *
+      Math.exp(-i / (bufferSize * 0.32)) *
+      windowEnv;
   }
 
-  const totalClaps = 38;
+  const totalClaps = 34;
   for (let i = 0; i < totalClaps; i++) {
-    const clapStart = now + 0.08 + (i / totalClaps) * 2.1 + Math.random() * 0.06;
+    const clapStart =
+      now + 0.08 + (i / totalClaps) * 2.0 + Math.random() * 0.05;
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(950 + Math.random() * 1100, clapStart);
+    filter.frequency.setValueAtTime(950 + Math.random() * 1000, clapStart);
     filter.Q.setValueAtTime(1.8, clapStart);
 
     const gain = ctx.createGain();
     const fadeOut = 1 - (i / totalClaps) * 0.45;
-    gain.gain.setValueAtTime(0.16 * fadeOut, clapStart);
-    gain.gain.exponentialRampToValueAtTime(0.001, clapStart + 0.085);
+    gain.gain.setValueAtTime(0.0, clapStart);
+    gain.gain.linearRampToValueAtTime(0.14 * fadeOut, clapStart + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, clapStart + 0.075);
+    gain.gain.linearRampToValueAtTime(0.0, clapStart + 0.088);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+
     src.start(clapStart);
   }
 }
 
+let feedbackSpeakTimerId: ReturnType<typeof setTimeout> | null = null;
+
 /**
- * 효과음 재생 직후 스페인어 원어민 발음을 이어서 재생
+ * 효과음 재생이 완전히 끝난 직후(오실레이터 0.0 종료 후) 스페인어 원어민 발음을 이어서 재생
  */
 export function playFeedbackAndSpeak(
   type: 'speed-correct' | 'write-correct' | 'wrong',
   spanishWord: string
 ): void {
+  if (feedbackSpeakTimerId) {
+    clearTimeout(feedbackSpeakTimerId);
+    feedbackSpeakTimerId = null;
+  }
+
   if (type === 'speed-correct') {
     playSpeedCorrectSound();
   } else if (type === 'write-correct') {
@@ -244,11 +292,12 @@ export function playFeedbackAndSpeak(
 
   const delayMs = getSfxEnabled()
     ? type === 'write-correct'
-      ? 330
-      : 260
+      ? 320
+      : 265
     : 0;
 
-  setTimeout(() => {
+  feedbackSpeakTimerId = setTimeout(() => {
+    feedbackSpeakTimerId = null;
     speakEcuadorSpanish(spanishWord);
   }, delayMs);
 }
