@@ -27,7 +27,7 @@ import {
   LEVEL_CONFIGS,
   getVocabDatabaseByLevel,
 } from './data/vocabData';
-import { initEcuadorTTS } from './utils/tts';
+import { initEcuadorTTS, prefetchSpanishWords } from './utils/tts';
 import { useAdvancedStudy } from './utils/advancedStudy';
 import { useSoundEffects } from './utils/soundEffects';
 import { QuizEngine } from './components/QuizEngine';
@@ -306,6 +306,12 @@ export default function App() {
 
   const t = I18N[lang];
   const currentRoundWords = roundDatabase[currentRound]?.words || [];
+
+  // Silently prefetch server-synthesized Spanish WAV audio for the active round
+  useEffect(() => {
+    if (!levelSelectedInSession || currentRoundWords.length === 0) return;
+    prefetchSpanishWords(currentRoundWords.map((w) => w.es));
+  }, [levelSelectedInSession, currentRoundWords]);
 
   const tabs: {
     id: ActiveTab;

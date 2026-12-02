@@ -1,9 +1,17 @@
 /**
- * Latin American - Ecuadorian Spanish (es-EC) Pronunciation Engine
- * Prioritizes clean cloud neural Spanish voices (e.g. Google / Microsoft Natural)
- * and high-quality Latin American voices while avoiding macOS Eloquence robotic
- * voices and local time-stretching buffer cutoff clicks ("띡, 띡").
+ * Server-Backed Latin American / Ecuadorian Spanish (es-EC) Pronunciation Engine
+ *
+ * Completely bypasses browser window.speechSynthesis (eliminating macOS CoreAudio
+ * speechsynthesisd & AirPods Bluetooth end-of-word "띡, 띡" clicks) by fetching
+ * DSP-conditioned studio WAV audio from /api/tts and playing it through the shared
+ * zero-click Web Audio pipeline.
  */
+
+import {
+  getSharedAudioContext,
+  getMasterInputNode,
+  touchBluetoothKeepAlive,
+} from './audioCore';
 
 export interface EcuadorVoiceStatus {
   locale: string;
@@ -11,252 +19,36 @@ export interface EcuadorVoiceStatus {
   isNativeEcuador: boolean;
 }
 
-let selectedVoice: SpeechSynthesisVoice | null = null;
-let currentVoiceStatus: EcuadorVoiceStatus = {
+const currentVoiceStatus: EcuadorVoiceStatus = {
   locale: 'es-EC',
-  voiceName: 'es-EC (Ecuador)',
+  voiceName: 'Server Studio Neural (es-EC)',
   isNativeEcuador: true,
 };
 
-// Keep strong module-level reference to prevent Chromium/WebKit garbage-collecting
-// the active SpeechSynthesisUtterance before audio finishes (which causes end clicks).
-let activeUtterance: SpeechSynthesisUtterance | null = null;
-let speakTimerId: ReturnType<typeof setTimeout> | null = null;
+// Browser-side decoded AudioBuffer LRU cache (instant <10ms replay on hit)
+const MAX_DECODED_CACHE = 400;
+const decodedAudioCache = new Map<string, AudioBuffer>();
+const rawWavCache = new Map<string, ArrayBuffer>();
+const inFlightRawFetches = new Map<string, Promise<ArrayBuffer | null>>();
+
+// Controlled background prefetch queue (low concurrency so interactive clicks stay snappy)
+const MAX_BG_PREFETCH = 2;
+const prefetchQueue: string[] = [];
+const queuedKeys = new Set<string>();
+let activeBgPrefetches = 0;
+
+// Playback sequence & active clip handle (for smooth 20ms cross-fade/stop on rapid clicks)
 let speakSeqId = 0;
-
-// macOS ships legacy Eloquence / novelty formant synthesizer voices under es-419 and es-MX
-// (and localizes their names into Korean on Korean macOS, e.g. "할머니", "할아버지")
-// that produce harsh mechanical clicks ("띡, 띡") at the end of words. Never select them.
-const MACOS_BLACKLIST_VOICE_PATTERNS = [
-  'eloquence',
-  'speech.synthesis.voice',
-  'eddy',
-  'flo',
-  'grandma',
-  'grandpa',
-  'reed',
-  'rocko',
-  'sandy',
-  'shelley',
-  'albert',
-  'bad news',
-  'bahh',
-  'bells',
-  'boing',
-  'bubbles',
-  'cellos',
-  'good news',
-  'jester',
-  'organ',
-  'superstar',
-  'trinoids',
-  'whisper',
-  'wobble',
-  'zarvox',
-  'fred',
-  'junior',
-  'kathy',
-  'princess',
-  'ralph',
-  // Korean-localized macOS Eloquence / novelty voice names
-  '할머니',
-  '할아버지',
-  '에디',
-  '플로',
-  '리드',
-  '로코',
-  '샌디',
-  '셸리',
-  '광대',
-  '속삭임',
-  '종소리',
-  '오르간',
-  '거품',
-  '희소식',
-  '나쁜 소식',
-  '슈퍼스타',
-  '흔들림',
-  '첼로',
-  '보잉',
-  '트리노이드',
-];
-
-// Known natural human Spanish voice identifiers across Chrome, Edge, and macOS
-const VERIFIED_HUMAN_VOICE_PATTERNS = [
-  'google',
-  'natural',
-  'siri',
-  'paulina',
-  'juan',
-  'jimena',
-  'soledad',
-  'carlos',
-  'diego',
-  'francisca',
-  'marisol',
-  'mónica',
-  'monica',
-  'jorge',
-  'sabina',
-  'dalia',
-  'andrea',
-  'salomé',
-  'salome',
-  'paloma',
-  'helena',
-  'laura',
-  'pablo',
-  'alvaro',
-  'elvira',
-  'camila',
-  'sebastian',
-  '파울리나',
-  '후안',
-  '모니카',
-  '호르헤',
-  '카를로스',
-  '디에고',
-];
-
-const PRIORITY_LATAM_LOCALES = [
-  'es-ec', // Ecuador
-  'es-co', // Colombia
-  'es-pe', // Peru
-  'es-us', // US Latin American Spanish (Google español de Estados Unidos)
-  'es-mx', // Mexico (Paulina / Sabina / Dalia)
-  'es-419', // Latin America
-  'es-cl',
-  'es-bo',
-  'es-ve',
-  'es-ar',
-];
-
-function isBlacklistedVoice(v: SpeechSynthesisVoice): boolean {
-  const lowerName = v.name.toLowerCase();
-  const lowerUri = (v.voiceURI || '').toLowerCase();
-  return MACOS_BLACKLIST_VOICE_PATTERNS.some(
-    (pat) => lowerName.includes(pat) || lowerUri.includes(pat)
-  );
-}
-
-function isVerifiedHumanVoice(v: SpeechSynthesisVoice): boolean {
-  if (isBlacklistedVoice(v)) return false;
-  const lowerName = v.name.toLowerCase();
-  const lowerUri = (v.voiceURI || '').toLowerCase();
-  return (
-    VERIFIED_HUMAN_VOICE_PATTERNS.some(
-      (pat) => lowerName.includes(pat) || lowerUri.includes(pat)
-    ) ||
-    lowerUri.includes('com.apple.voice.') ||
-    lowerUri.includes('com.apple.ttsbundle.')
-  );
-}
-
-function isCloudOrEnhancedVoice(v: SpeechSynthesisVoice): boolean {
-  if (isBlacklistedVoice(v)) return false;
-  const lowerName = v.name.toLowerCase();
-  const lowerUri = (v.voiceURI || '').toLowerCase();
-  return (
-    v.localService === false ||
-    lowerName.includes('google') ||
-    lowerName.includes('natural') ||
-    lowerName.includes('online') ||
-    lowerName.includes('premium') ||
-    lowerName.includes('enhanced') ||
-    lowerName.includes('siri') ||
-    lowerUri.includes('.premium') ||
-    lowerUri.includes('.enhanced')
-  );
-}
-
-export function initEcuadorTTS(): EcuadorVoiceStatus {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    return currentVoiceStatus;
-  }
-
-  const rawVoices = window.speechSynthesis.getVoices();
-  if (!rawVoices || rawVoices.length === 0) {
-    return currentVoiceStatus;
-  }
-
-  const normalizeLang = (lang: string) => lang.replace('_', '-').toLowerCase();
-
-  // Filter to valid Spanish voices excluding macOS Eloquence/novelty synthesizers
-  const spanishVoices = rawVoices.filter(
-    (v) => normalizeLang(v.lang).startsWith('es') && !isBlacklistedVoice(v)
-  );
-
-  const pool = spanishVoices.length > 0 ? spanishVoices : rawVoices;
-
-  // 1. First choice: Cloud / Neural / Enhanced Latin American Spanish voices
-  // (e.g. "Google español de Estados Unidos" on MacBook/Windows Chrome, or Microsoft Natural).
-  let found: SpeechSynthesisVoice | undefined;
-
-  for (const loc of PRIORITY_LATAM_LOCALES) {
-    found = pool.find(
-      (v) =>
-        normalizeLang(v.lang).startsWith(loc) && isCloudOrEnhancedVoice(v)
-    );
-    if (found) break;
-  }
-
-  // 2. Second choice: Any Cloud / Neural Spanish voice (e.g., "Google español")
-  if (!found) {
-    found = pool.find(
-      (v) =>
-        normalizeLang(v.lang).startsWith('es') && isCloudOrEnhancedVoice(v)
-    );
-  }
-
-  // 3. Third choice (e.g. macOS Safari offline/local): Verified Human Latin American voices (Paulina, Juan, Carlos, etc.)
-  if (!found) {
-    for (const loc of PRIORITY_LATAM_LOCALES) {
-      found = pool.find(
-        (v) =>
-          normalizeLang(v.lang).startsWith(loc) && isVerifiedHumanVoice(v)
-      );
-      if (found) break;
-    }
-  }
-
-  // 4. Fourth choice: Any verified human Spanish voice (e.g. Mónica / Jorge)
-  if (!found) {
-    found = pool.find(
-      (v) => normalizeLang(v.lang).startsWith('es') && isVerifiedHumanVoice(v)
-    );
-  }
-
-  // 5. Last fallback: Any non-blacklisted Spanish voice
-  if (!found) {
-    found = pool.find((v) => normalizeLang(v.lang).startsWith('es'));
-  }
-
-  if (found) {
-    selectedVoice = found;
-    const norm = normalizeLang(found.lang);
-    currentVoiceStatus = {
-      locale: 'es-EC',
-      voiceName: norm === 'es-ec' ? found.name : `${found.name} (es-EC)`,
-      isNativeEcuador: norm === 'es-ec',
-    };
-  }
-
-  return currentVoiceStatus;
-}
-
-if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-  window.speechSynthesis.onvoiceschanged = () => {
-    initEcuadorTTS();
-  };
-  initEcuadorTTS();
-}
+let activeSource: AudioBufferSourceNode | null = null;
+let activeClipGain: GainNode | null = null;
 
 /**
- * Cleans gender slash notation (e.g. "médico/a" -> "médico") and any stray symbols
- * so TTS engines never produce end-of-word artifacts across any study level.
+ * Cleans gender slash notation (e.g. "médico/a" -> "médico") and stray symbols
+ * so TTS audio is always clean across all study levels.
  */
 export function sanitizeSpanishForTTS(rawText: string): string {
   return rawText
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
     .replace(/\/[ao]\b/gi, '')
     .replace(/\([ao]\)/gi, '')
     .replace(/\//g, ', ')
@@ -264,82 +56,287 @@ export function sanitizeSpanishForTTS(rawText: string): string {
     .trim();
 }
 
+function setDecodedCache(key: string, buffer: AudioBuffer): void {
+  if (decodedAudioCache.has(key)) {
+    decodedAudioCache.delete(key);
+  } else if (decodedAudioCache.size >= MAX_DECODED_CACHE) {
+    const oldest = decodedAudioCache.keys().next().value;
+    if (oldest !== undefined) decodedAudioCache.delete(oldest);
+  }
+  decodedAudioCache.set(key, buffer);
+}
+
+function getDecodedCache(key: string): AudioBuffer | undefined {
+  const hit = decodedAudioCache.get(key);
+  if (!hit) return undefined;
+  decodedAudioCache.delete(key);
+  decodedAudioCache.set(key, hit);
+  return hit;
+}
+
+function setRawWavCache(key: string, bytes: ArrayBuffer): void {
+  if (rawWavCache.has(key)) {
+    rawWavCache.delete(key);
+  } else if (rawWavCache.size >= MAX_DECODED_CACHE) {
+    const oldest = rawWavCache.keys().next().value;
+    if (oldest !== undefined) rawWavCache.delete(oldest);
+  }
+  rawWavCache.set(key, bytes);
+}
+
+async function fetchWavBytes(cleanText: string): Promise<ArrayBuffer | null> {
+  const cacheKey = cleanText.toLowerCase();
+  const cachedRaw = rawWavCache.get(cacheKey);
+  if (cachedRaw) return cachedRaw;
+
+  const existing = inFlightRawFetches.get(cacheKey);
+  if (existing) return existing;
+
+  const fetchPromise = (async () => {
+    try {
+      const url = `/api/tts?text=${encodeURIComponent(cleanText)}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'audio/wav' },
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        console.warn(
+          `[TTS] Server returned ${res.status} for "${cleanText}":`,
+          errText
+        );
+        return null;
+      }
+      const bytes = await res.arrayBuffer();
+      if (!bytes || bytes.byteLength < 44) {
+        console.warn(`[TTS] Empty WAV received for "${cleanText}"`);
+        return null;
+      }
+      setRawWavCache(cacheKey, bytes);
+      return bytes;
+    } catch (err) {
+      console.warn(`[TTS] Network error fetching "${cleanText}":`, err);
+      return null;
+    } finally {
+      inFlightRawFetches.delete(cacheKey);
+    }
+  })();
+
+  inFlightRawFetches.set(cacheKey, fetchPromise);
+  return fetchPromise;
+}
+
+async function getDecodedAudioBuffer(
+  ctx: AudioContext,
+  cleanText: string
+): Promise<AudioBuffer | null> {
+  const cacheKey = cleanText.toLowerCase();
+  const cached = getDecodedCache(cacheKey);
+  if (cached) return cached;
+
+  const rawBytes = await fetchWavBytes(cleanText);
+  if (!rawBytes) return null;
+
+  try {
+    // Always slice(0) because decodeAudioData detaches the passed ArrayBuffer
+    const decoded = await ctx.decodeAudioData(rawBytes.slice(0));
+    setDecodedCache(cacheKey, decoded);
+    return decoded;
+  } catch (err) {
+    console.warn(`[TTS] Failed to decode WAV for "${cleanText}":`, err);
+    rawWavCache.delete(cacheKey);
+    return null;
+  }
+}
+
 /**
- * Speaks Spanish word/phrase with clean buffer handling on both macOS and Windows.
+ * Smoothly fades out any currently playing Spanish word over 20ms before stopping
+ * so rapid clicking never produces a waveform discontinuity click.
  */
-export function speakEcuadorSpanish(rawText: string): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+export function stopCurrentSpanishAudio(): void {
+  const src = activeSource;
+  const gain = activeClipGain;
+  activeSource = null;
+  activeClipGain = null;
 
-  const cleanText = sanitizeSpanishForTTS(rawText);
-  if (!cleanText) return;
+  if (!src || !gain) return;
 
-  const synth = window.speechSynthesis;
-  const currentSeq = ++speakSeqId;
-
-  if (speakTimerId) {
-    clearTimeout(speakTimerId);
-    speakTimerId = null;
+  const ctx = getSharedAudioContext();
+  if (!ctx) {
+    try {
+      src.stop();
+      src.disconnect();
+      gain.disconnect();
+    } catch {
+      // ignore
+    }
+    return;
   }
 
-  // Only call synth.cancel() if speech is actually active/pending.
-  // Calling cancel() when idle or calling speak() on the same synchronous tick
-  // after cancel() causes macOS CoreAudio speechsynthesisd to pop/click.
-  const wasSpeaking = synth.speaking || synth.pending;
-  if (wasSpeaking) {
+  try {
+    const now = ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(0.0, now + 0.02);
+    src.stop(now + 0.03);
+  } catch {
     try {
-      synth.cancel();
+      src.disconnect();
+      gain.disconnect();
     } catch {
       // ignore
     }
   }
+}
 
-  const startSpeak = () => {
-    if (currentSeq !== speakSeqId) return;
+function playDecodedBuffer(
+  ctx: AudioContext,
+  master: AudioNode,
+  buffer: AudioBuffer
+): void {
+  stopCurrentSpanishAudio();
+  touchBluetoothKeepAlive();
 
-    if (!selectedVoice) {
-      initEcuadorTTS();
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+
+  const clipGain = ctx.createGain();
+  const now = ctx.currentTime;
+  const fadeInSec = 0.01;
+  const clipDuration = buffer.duration;
+
+  // Smooth 10ms attack envelope; tail fade-out (35ms) + 200ms silence are already baked into the WAV,
+  // and we also guarantee clipGain sits at 0.0 right at the end of the buffer for double safety.
+  clipGain.gain.setValueAtTime(0.0, now);
+  clipGain.gain.linearRampToValueAtTime(1.0, now + fadeInSec);
+  if (clipDuration > 0.06) {
+    clipGain.gain.setValueAtTime(1.0, now + clipDuration - 0.025);
+    clipGain.gain.linearRampToValueAtTime(0.0, now + clipDuration - 0.002);
+  }
+
+  source.connect(clipGain);
+  clipGain.connect(master);
+
+  activeSource = source;
+  activeClipGain = clipGain;
+
+  source.onended = () => {
+    if (activeSource === source) {
+      activeSource = null;
+      activeClipGain = null;
     }
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    activeUtterance = utterance;
-
-    if (selectedVoice) {
-      utterance.voice = selectedVoice;
-      // Match utterance.lang to selectedVoice.lang to prevent macOS AVSpeechSynthesizer
-      // cross-locale phoneme fallback clicks at the end of utterances.
-      utterance.lang = selectedVoice.lang || 'es-MX';
-      // On macOS local voices (localService === true), non-1.0 rates engage the
-      // time-stretcher DSP which produces a double tick ("띡, 띡") at buffer end.
-      // Use native 1.0 rate for local OS voices, and 0.94 for cloud neural voices.
-      utterance.rate = selectedVoice.localService ? 1.0 : 0.94;
-    } else {
-      utterance.lang = 'es-MX';
-      utterance.rate = 1.0;
-    }
-
-    utterance.pitch = 1.0;
-    utterance.volume = 0.92;
-
-    const cleanup = () => {
-      if (activeUtterance === utterance) {
-        activeUtterance = null;
-      }
-    };
-    utterance.onend = cleanup;
-    utterance.onerror = cleanup;
-
     try {
-      synth.speak(utterance);
+      source.disconnect();
+      clipGain.disconnect();
     } catch {
-      cleanup();
+      // ignore
     }
   };
 
-  if (wasSpeaking) {
-    speakTimerId = setTimeout(startSpeak, 55);
-  } else {
-    startSpeak();
+  source.start(now);
+}
+
+function pumpPrefetchQueue(): void {
+  while (activeBgPrefetches < MAX_BG_PREFETCH && prefetchQueue.length > 0) {
+    const text = prefetchQueue.shift();
+    if (!text) break;
+    const key = text.toLowerCase();
+    if (decodedAudioCache.has(key) || rawWavCache.has(key)) {
+      queuedKeys.delete(key);
+      continue;
+    }
+
+    activeBgPrefetches++;
+    fetchWavBytes(text)
+      .catch(() => {})
+      .finally(() => {
+        activeBgPrefetches = Math.max(0, activeBgPrefetches - 1);
+        queuedKeys.delete(key);
+        pumpPrefetchQueue();
+      });
   }
+}
+
+/**
+ * Immediately prefetches a single Spanish word into the client WAV cache.
+ */
+export function prefetchSpanishWord(rawText: string): void {
+  if (typeof window === 'undefined') return;
+  const cleanText = sanitizeSpanishForTTS(rawText);
+  if (!cleanText) return;
+  const key = cleanText.toLowerCase();
+  if (decodedAudioCache.has(key) || rawWavCache.has(key)) return;
+  void fetchWavBytes(cleanText);
+}
+
+/**
+ * Quietly prefetches a list of Spanish words (e.g. current study round) in the
+ * background with controlled concurrency so speaker clicks play instantaneously.
+ */
+export function prefetchSpanishWords(rawTexts: string[]): void {
+  if (typeof window === 'undefined') return;
+  for (const raw of rawTexts) {
+    const cleanText = sanitizeSpanishForTTS(raw);
+    if (!cleanText) continue;
+    const key = cleanText.toLowerCase();
+    if (
+      decodedAudioCache.has(key) ||
+      rawWavCache.has(key) ||
+      queuedKeys.has(key)
+    ) {
+      continue;
+    }
+    queuedKeys.add(key);
+    prefetchQueue.push(cleanText);
+  }
+  pumpPrefetchQueue();
+}
+
+export function initEcuadorTTS(): EcuadorVoiceStatus {
+  // Server-backed TTS requires no browser voice enumeration
+  return currentVoiceStatus;
+}
+
+/**
+ * Speaks a Spanish word or phrase using the server-synthesized studio WAV engine
+ * and the Bluetooth/AirPods zero-click Web Audio pipeline.
+ */
+export function speakEcuadorSpanish(rawText: string): void {
+  if (typeof window === 'undefined') return;
+
+  const cleanText = sanitizeSpanishForTTS(rawText);
+  if (!cleanText) return;
+
+  const ctx = getSharedAudioContext();
+  const master = getMasterInputNode();
+  if (!ctx || !master) return;
+
+  // Unlock AudioContext & activate AirPods keep-alive synchronously inside the user gesture
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+  touchBluetoothKeepAlive();
+
+  const currentSeq = ++speakSeqId;
+  const cacheKey = cleanText.toLowerCase();
+
+  // Fast path: already decoded in memory -> play immediately with zero delay
+  const instantBuffer = getDecodedCache(cacheKey);
+  if (instantBuffer) {
+    playDecodedBuffer(ctx, master, instantBuffer);
+    return;
+  }
+
+  // Smoothly stop previous speech immediately while fetching the new word
+  stopCurrentSpanishAudio();
+
+  void getDecodedAudioBuffer(ctx, cleanText).then((buffer) => {
+    if (!buffer || currentSeq !== speakSeqId) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    playDecodedBuffer(ctx, master, buffer);
+  });
 }
 
 export function getEcuadorVoiceStatus(): EcuadorVoiceStatus {

@@ -1,26 +1,13 @@
 import { useState, useEffect, useCallback } from 'react';
-import { speakEcuadorSpanish } from './tts';
+import { speakEcuadorSpanish, prefetchSpanishWord } from './tts';
+import {
+  getSharedAudioContext,
+  getMasterInputNode,
+  touchBluetoothKeepAlive,
+} from './audioCore';
 
 const SFX_STORAGE_KEY = 'es_sfx_enabled_v1';
 const SFX_SYNC_EVENT = 'es-sfx-sync';
-
-let sharedAudioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext })
-      .webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!sharedAudioCtx) {
-    sharedAudioCtx = new AudioCtx();
-  }
-  if (sharedAudioCtx.state === 'suspended') {
-    sharedAudioCtx.resume().catch(() => {});
-  }
-  return sharedAudioCtx;
-}
 
 export function getSfxEnabled(): boolean {
   try {
@@ -65,11 +52,12 @@ export function useSoundEffects() {
 }
 
 /**
- * Helper: Schedules a click-free oscillator tone that ramps smoothly to exact 0.0
- * amplitude before stopping and disconnects nodes on end (prevents macOS CoreAudio "띡" pops).
+ * Helper: Schedules a click-free oscillator tone routed through the shared master limiter
+ * that ramps smoothly to exact 0.0 amplitude before stopping and disconnects nodes on end.
  */
 function scheduleCleanTone(
   ctx: AudioContext,
+  master: AudioNode,
   params: {
     freq: number;
     startOffset: number;
@@ -98,7 +86,7 @@ function scheduleCleanTone(
   gain.gain.linearRampToValueAtTime(0.0, zeroEnd);
 
   osc.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(master);
 
   osc.onended = () => {
     try {
@@ -119,8 +107,10 @@ function scheduleCleanTone(
  */
 export function playSpeedCorrectSound(): void {
   if (!getSfxEnabled()) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  const ctx = getSharedAudioContext();
+  const master = getMasterInputNode();
+  if (!ctx || !master) return;
+  touchBluetoothKeepAlive();
 
   const notes = [
     { freq: 659.25, startOffset: 0.0, duration: 0.11 }, // E5 ("띠-")
@@ -128,7 +118,7 @@ export function playSpeedCorrectSound(): void {
   ];
 
   notes.forEach(({ freq, startOffset, duration }) => {
-    scheduleCleanTone(ctx, {
+    scheduleCleanTone(ctx, master, {
       freq,
       startOffset,
       duration,
@@ -143,8 +133,10 @@ export function playSpeedCorrectSound(): void {
  */
 export function playWrongSound(): void {
   if (!getSfxEnabled()) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  const ctx = getSharedAudioContext();
+  const master = getMasterInputNode();
+  if (!ctx || !master) return;
+  touchBluetoothKeepAlive();
 
   const tones = [
     { freq: 311.13, startOffset: 0.0, duration: 0.1 }, // D#4 ("띠-")
@@ -152,7 +144,7 @@ export function playWrongSound(): void {
   ];
 
   tones.forEach(({ freq, startOffset, duration }) => {
-    scheduleCleanTone(ctx, {
+    scheduleCleanTone(ctx, master, {
       freq,
       startOffset,
       duration,
@@ -163,12 +155,14 @@ export function playWrongSound(): void {
 }
 
 /**
- * 6. 철자 탭 타이핑 정답: 경쾌한 상승 아르페지오 차임 사운드 (290ms 내 완전 종료되어 TTS와 절대 겹치지 않음)
+ * 6. 철자 탭 타이핑 정답: 경쾌한 상승 아르페지오 차임 사운드 (290ms 내 완전 종료)
  */
 export function playWriteCorrectSound(): void {
   if (!getSfxEnabled()) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  const ctx = getSharedAudioContext();
+  const master = getMasterInputNode();
+  if (!ctx || !master) return;
+  touchBluetoothKeepAlive();
 
   const notes = [
     { freq: 523.25, startOffset: 0.0, duration: 0.1 }, // C5
@@ -178,7 +172,7 @@ export function playWriteCorrectSound(): void {
   ];
 
   notes.forEach(({ freq, startOffset, duration }) => {
-    scheduleCleanTone(ctx, {
+    scheduleCleanTone(ctx, master, {
       freq,
       startOffset,
       duration,
@@ -193,8 +187,10 @@ export function playWriteCorrectSound(): void {
  */
 export function playExamPassApplauseSound(): void {
   if (!getSfxEnabled()) return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  const ctx = getSharedAudioContext();
+  const master = getMasterInputNode();
+  if (!ctx || !master) return;
+  touchBluetoothKeepAlive();
 
   const now = ctx.currentTime;
 
@@ -209,7 +205,7 @@ export function playExamPassApplauseSound(): void {
   ];
 
   fanfare.forEach(({ freq, startOffset, duration }) => {
-    scheduleCleanTone(ctx, {
+    scheduleCleanTone(ctx, master, {
       freq,
       startOffset,
       duration,
@@ -223,7 +219,6 @@ export function playExamPassApplauseSound(): void {
   const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
   const output = noiseBuffer.getChannelData(0);
   for (let i = 0; i < bufferSize; i++) {
-    // Windowed envelope that smoothly starts at 0 and reaches 0 at the end of the buffer
     const windowEnv = Math.sin((Math.PI * i) / (bufferSize - 1));
     output[i] =
       (Math.random() * 2 - 1) *
@@ -252,7 +247,7 @@ export function playExamPassApplauseSound(): void {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(master);
 
     src.onended = () => {
       try {
@@ -271,7 +266,8 @@ export function playExamPassApplauseSound(): void {
 let feedbackSpeakTimerId: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * 효과음 재생이 완전히 끝난 직후(오실레이터 0.0 종료 후) 스페인어 원어민 발음을 이어서 재생
+ * 효과음 재생이 완전히 끝난 직후(동일 AudioContext에서 오실레이터 0.0 종료 후)
+ * 서버 원어민 스페인어 발음을 이어서 재생
  */
 export function playFeedbackAndSpeak(
   type: 'speed-correct' | 'write-correct' | 'wrong',
@@ -281,6 +277,9 @@ export function playFeedbackAndSpeak(
     clearTimeout(feedbackSpeakTimerId);
     feedbackSpeakTimerId = null;
   }
+
+  // Start prefetching immediately in parallel while the chime plays
+  prefetchSpanishWord(spanishWord);
 
   if (type === 'speed-correct') {
     playSpeedCorrectSound();
@@ -292,8 +291,8 @@ export function playFeedbackAndSpeak(
 
   const delayMs = getSfxEnabled()
     ? type === 'write-correct'
-      ? 320
-      : 265
+      ? 315
+      : 260
     : 0;
 
   feedbackSpeakTimerId = setTimeout(() => {
