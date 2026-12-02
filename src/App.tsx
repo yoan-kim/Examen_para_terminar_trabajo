@@ -500,7 +500,7 @@ export default function App() {
               title={
                 isAdvancedMode
                   ? '고급학습기능 켜짐 (클릭하여 끄기)'
-                  : '고급학습기능 켜기 (나만의 단어장·성경단어 탭 및 암기팁 노트 활성화)'
+                  : '고급학습기능 켜기 (나만의 단어장·성경단어·보너스 철자 테스트·어원 프롬프트·암기팁 노트 활성화)'
               }
               className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
                 isAdvancedMode
@@ -680,9 +680,9 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>
-                    고급학습기능 활성화됨 — 「나만의 단어장」·「성경단어」 탭과
-                    단어별 &apos;암기팁 노트&apos; 기록 기능을 사용할 수
-                    있습니다.
+                    고급학습기능 활성화됨 — 「나만의 단어장」·「성경단어」 탭,
+                    보너스 철자 테스트, 어원 프롬프트, 단어별 &apos;암기팁 노트&apos;를
+                    사용할 수 있습니다.
                   </span>
                 </div>
                 <button

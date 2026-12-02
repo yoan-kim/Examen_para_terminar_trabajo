@@ -23,6 +23,7 @@ import { playFeedbackAndSpeak } from '../utils/soundEffects';
 import { triggerFireworks } from './FireworksOverlay';
 import { EtymologyPromptBox } from './EtymologyPromptBox';
 import { WordTipNoteBox } from './WordTipNoteBox';
+import { useAdvancedStudy } from '../utils/advancedStudy';
 
 export type QuizMode = 'speed' | 'write';
 export type QuestionDirection = 'meaning-to-term' | 'term-to-meaning';
@@ -80,6 +81,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   onCompleteAllQuestions,
 }) => {
   const t = I18N[lang];
+  const { isAdvancedMode } = useAdvancedStudy();
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [internalShuffleTick, setInternalShuffleTick] = useState(0);
@@ -191,22 +193,30 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     [curQ, answered]
   );
 
+  const gradeChoice = useCallback(
+    (chosen: VocabWord) => {
+      if (!curQ || answered) return;
+      setSelectedChoiceId(chosen.id);
+      const correct = chosen.id === curQ.word.id;
+      setIsCorrect(correct);
+      setAnswered(true);
+      setShowAnswerHint(false);
+      setTermUnmasked(false);
+      playFeedbackAndSpeak(
+        correct ? 'speed-correct' : 'wrong',
+        curQ.word.es
+      );
+      onAnswerResult?.(curQ.word, correct);
+    },
+    [curQ, answered, onAnswerResult]
+  );
+
   const handleGradeSelectedChoice = useCallback(() => {
     if (!curQ || answered || selectedChoiceId === null) return;
     const chosen = curQ.choices.find((c) => c.id === selectedChoiceId);
     if (!chosen) return;
-
-    const correct = chosen.id === curQ.word.id;
-    setIsCorrect(correct);
-    setAnswered(true);
-    setShowAnswerHint(false);
-    setTermUnmasked(false);
-    playFeedbackAndSpeak(
-      correct ? 'speed-correct' : 'wrong',
-      curQ.word.es
-    );
-    onAnswerResult?.(curQ.word, correct);
-  }, [curQ, answered, selectedChoiceId, onAnswerResult]);
+    gradeChoice(chosen);
+  }, [curQ, answered, selectedChoiceId, gradeChoice]);
 
   const evaluateAnswer = useCallback(
     (
@@ -502,8 +512,9 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const targetAnswerText = isForward ? display.term : display.meaning;
   const inFocus = focusIds.includes(curQ.word.id);
 
-  // In Speed mode, after answering, mask the Spanish word so the user can test themselves in the bonus box without copying
-  const shouldMaskTerm = mode === 'speed' && answered && !termUnmasked;
+  // In Speed mode with Advanced Study active, mask the Spanish word so the user can test themselves in the bonus box without copying
+  const shouldMaskTerm =
+    mode === 'speed' && answered && isAdvancedMode && !termUnmasked;
 
   return (
     <div className="flex flex-col gap-4">
@@ -706,7 +717,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 onClick={(e) => {
                   e.currentTarget.blur();
                   if (!answered) {
-                    handlePreselectChoice(choice);
+                    if (!isAdvancedMode) {
+                      gradeChoice(choice);
+                    } else {
+                      handlePreselectChoice(choice);
+                    }
                   } else if (isMaskedTargetChoice) {
                     setTermUnmasked(true);
                   }
@@ -714,6 +729,8 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 title={
                   isMaskedTargetChoice
                     ? t.touchToRevealTooltip
+                    : !isAdvancedMode
+                    ? `${idx + 1}번 보기 선택 (클릭·터치 즉시 채점 / 키보드 ${idx + 1} 후 Space 채점)`
                     : `${idx + 1}번 보기 선택 (단축키: ${idx + 1} 후 Space 채점)`
                 }
                 className={`w-full min-h-[52px] px-4 py-3 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-3 transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
@@ -756,7 +773,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             );
           })}
 
-          {!answered && (
+          {!answered && (isAdvancedMode || selectedChoiceId !== null) && (
             <button
               type="button"
               disabled={selectedChoiceId === null}
@@ -914,8 +931,8 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         </div>
       )}
 
-      {/* Bonus Spelling Box in Speed Mode */}
-      {mode === 'speed' && answered && (
+      {/* Bonus Spelling Box in Speed Mode (Advanced Study Mode only) */}
+      {mode === 'speed' && answered && isAdvancedMode && (
         <div className="rounded-2xl border-2 border-dashed border-indigo-400/80 dark:border-indigo-500/60 bg-slate-50/80 dark:bg-slate-900/70 p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-extrabold text-indigo-700 dark:text-indigo-300">

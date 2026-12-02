@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { useAdvancedStudy } from '../utils/advancedStudy';
 
 export const ETYMOLOGY_RECOMMENDED_PROMPT = `# [Skill: 스페인어 어원·뉘앙스 마스터]
 
@@ -34,6 +35,7 @@ interface EtymologyPromptBoxProps {
 export const EtymologyPromptBox: React.FC<EtymologyPromptBoxProps> = ({
   resetKey,
 }) => {
+  const { isAdvancedMode } = useAdvancedStudy();
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -41,6 +43,10 @@ export const EtymologyPromptBox: React.FC<EtymologyPromptBoxProps> = ({
     setIsOpen(false);
     setCopied(false);
   }, [resetKey]);
+
+  if (!isAdvancedMode) {
+    return null;
+  }
 
   const handleCopyPrompt = async () => {
     try {
