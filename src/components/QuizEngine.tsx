@@ -183,23 +183,30 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
   const curQ = questions[currentIdx];
 
-  const handleSelectChoice = useCallback(
+  const handlePreselectChoice = useCallback(
     (choiceWord: VocabWord) => {
       if (!curQ || answered) return;
-      const correct = choiceWord.id === curQ.word.id;
       setSelectedChoiceId(choiceWord.id);
-      setIsCorrect(correct);
-      setAnswered(true);
-      setShowAnswerHint(false);
-      setTermUnmasked(false);
-      playFeedbackAndSpeak(
-        correct ? 'speed-correct' : 'wrong',
-        curQ.word.es
-      );
-      onAnswerResult?.(curQ.word, correct);
     },
-    [curQ, answered, onAnswerResult]
+    [curQ, answered]
   );
+
+  const handleGradeSelectedChoice = useCallback(() => {
+    if (!curQ || answered || selectedChoiceId === null) return;
+    const chosen = curQ.choices.find((c) => c.id === selectedChoiceId);
+    if (!chosen) return;
+
+    const correct = chosen.id === curQ.word.id;
+    setIsCorrect(correct);
+    setAnswered(true);
+    setShowAnswerHint(false);
+    setTermUnmasked(false);
+    playFeedbackAndSpeak(
+      correct ? 'speed-correct' : 'wrong',
+      curQ.word.es
+    );
+    onAnswerResult?.(curQ.word, correct);
+  }, [curQ, answered, selectedChoiceId, onAnswerResult]);
 
   const evaluateAnswer = useCallback(
     (
@@ -379,7 +386,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         return;
       }
 
-      // 1~4: Multiple choice selection in Speed mode
+      // 1~4: Pre-select choice in Speed mode (grade with Space)
       if (
         mode === 'speed' &&
         !answered &&
@@ -390,12 +397,29 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         const picked = curQ.choices[idx];
         if (picked) {
           e.preventDefault();
-          handleSelectChoice(picked);
+          handlePreselectChoice(picked);
           return;
         }
       }
 
-      // Enter: Submit or Next
+      // Space: In Speed mode (when not typing in an input), grade selected choice first, then advance to next question
+      if (
+        mode === 'speed' &&
+        !isTyping &&
+        (e.key === ' ' || e.code === 'Space')
+      ) {
+        e.preventDefault();
+        if (!answered) {
+          if (selectedChoiceId !== null) {
+            handleGradeSelectedChoice();
+          }
+        } else {
+          handleNextQuestion();
+        }
+        return;
+      }
+
+      // Enter: Submit / Grade or Next
       if (e.key === 'Enter') {
         if (mode === 'speed') {
           if (isBonusFocused) {
@@ -405,6 +429,11 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             } else {
               handleNextQuestion();
             }
+            return;
+          }
+          if (!answered && selectedChoiceId !== null) {
+            e.preventDefault();
+            handleGradeSelectedChoice();
             return;
           }
           if (answered) {
@@ -447,12 +476,14 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     lang,
     mode,
     answered,
+    selectedChoiceId,
     bonusInputVal,
     bonusChecked,
     writeInputVal,
     handlePrevQuestion,
     handleRetryCurrent,
-    handleSelectChoice,
+    handlePreselectChoice,
+    handleGradeSelectedChoice,
     handleCheckBonusSpelling,
     handleNextQuestion,
     handleCheckWrite,
@@ -658,6 +689,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 btnStyle =
                   'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 opacity-70';
               }
+            } else if (isSelected) {
+              btnStyle =
+                'border-indigo-600 dark:border-indigo-400 bg-indigo-50/90 dark:bg-indigo-950/60 text-indigo-950 dark:text-indigo-100 ring-2 ring-indigo-500/25';
+              numStyle = 'bg-indigo-600 text-white border-indigo-600';
             }
 
             const isMaskedTargetChoice =
@@ -668,9 +703,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 key={choice.id}
                 type="button"
                 disabled={answered && !isMaskedTargetChoice}
-                onClick={() => {
+                onClick={(e) => {
+                  e.currentTarget.blur();
                   if (!answered) {
-                    handleSelectChoice(choice);
+                    handlePreselectChoice(choice);
                   } else if (isMaskedTargetChoice) {
                     setTermUnmasked(true);
                   }
@@ -678,7 +714,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 title={
                   isMaskedTargetChoice
                     ? t.touchToRevealTooltip
-                    : `${idx + 1}번 보기 선택 (단축키: ${idx + 1})`
+                    : `${idx + 1}번 보기 선택 (단축키: ${idx + 1} 후 Space 채점)`
                 }
                 className={`w-full min-h-[52px] px-4 py-3 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-3 transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
               >
@@ -703,12 +739,39 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                     <span className="break-words leading-snug">{choiceText}</span>
                   )}
                 </div>
-                <span className="text-xs font-semibold opacity-50 shrink-0">
-                  {isMaskedTargetChoice ? '클릭하여 정답 보기' : t.choiceSelectHint}
+                <span
+                  className={`text-xs font-bold shrink-0 ${
+                    !answered && isSelected
+                      ? 'text-indigo-600 dark:text-indigo-300'
+                      : 'opacity-50'
+                  }`}
+                >
+                  {isMaskedTargetChoice
+                    ? '클릭하여 정답 보기'
+                    : !answered && isSelected
+                    ? '선택됨 · Space 채점'
+                    : t.choiceSelectHint}
                 </span>
               </button>
             );
           })}
+
+          {!answered && (
+            <button
+              type="button"
+              disabled={selectedChoiceId === null}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleGradeSelectedChoice();
+              }}
+              title="선택한 보기 채점하기 (단축키: Space)"
+              className="mt-1 w-full min-h-[50px] py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base transition-all cursor-pointer disabled:cursor-not-allowed"
+            >
+              {selectedChoiceId !== null
+                ? '채점하기 (Space)'
+                : '먼저 1~4번 보기를 선택하세요'}
+            </button>
+          )}
         </div>
       )}
 
@@ -954,11 +1017,20 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
           <button
             type="button"
-            onClick={handleNextQuestion}
-            title="다음 문제로 이동 (단축키: Enter)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleNextQuestion();
+            }}
+            title={
+              mode === 'speed'
+                ? '다음 문제로 이동 (단축키: Space 또는 Enter)'
+                : '다음 문제로 이동 (단축키: Enter)'
+            }
             className="flex-[2] min-h-[48px] px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <span>{t.nextQuestionBtn}</span>
+            <span>
+              {mode === 'speed' ? '다음 문제 (Space)' : t.nextQuestionBtn}
+            </span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

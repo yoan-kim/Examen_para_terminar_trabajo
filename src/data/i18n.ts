@@ -265,6 +265,7 @@ const KOREAN_STRINGS: I18nStrings = {
   shortcutRows: [
     { key: '1 ~ 7', desc: '철자 입력 중: á, é, í, ó, ú, ñ, / 자동 입력' },
     { key: '1 ~ 4', desc: '스피드/시험 객관식: 1번~4번 보기 선택' },
+    { key: 'Space', desc: '스피드 퀴즈: 번호 선택 후 채점 ➔ 한 번 더 눌러 다음 문제' },
     { key: 'Enter', desc: '정답 확인 / 채점 ➔ 다음 문제 진행' },
     { key: '8', desc: '직전 단어로 넘어가기 (스피드/철자 모드)' },
     { key: '9', desc: '다시 풀기 (스피드/철자 모드 즉시 리셋)' },
