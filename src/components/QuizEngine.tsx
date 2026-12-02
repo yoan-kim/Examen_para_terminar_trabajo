@@ -36,11 +36,16 @@ export interface QuizQuestion {
 interface QuizEngineProps {
   mode: QuizMode;
   wordsPool: VocabWord[];
+  choicesPool?: VocabWord[];
   lang: AppLanguage;
   isFocusQuiz?: boolean;
+  hideFocusButton?: boolean;
+  strictExactMatch?: boolean;
+  allowDigitTyping?: boolean;
   customBanner?: string;
   focusIds: number[];
   onToggleFocus: (wordId: number) => void;
+  onAnswerResult?: (word: VocabWord, isCorrect: boolean) => void;
   isActiveView: boolean;
   shuffleSeed?: number;
   onCompleteAllQuestions?: () => void;
@@ -60,11 +65,16 @@ const TILDE_CHARS = ['á', 'é', 'í', 'ó', 'ú', 'ñ', '/'];
 export const QuizEngine: React.FC<QuizEngineProps> = ({
   mode,
   wordsPool,
+  choicesPool,
   lang,
   isFocusQuiz = false,
+  hideFocusButton = false,
+  strictExactMatch = false,
+  allowDigitTyping = false,
   customBanner,
   focusIds,
   onToggleFocus,
+  onAnswerResult,
   isActiveView,
   shuffleSeed = 0,
   onCompleteAllQuestions,
@@ -115,11 +125,34 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     }
 
     const buildChoices = (targetWord: VocabWord): VocabWord[] => {
-      const distractorsPool =
-        wordsPool.length >= 4
-          ? wordsPool.filter((w) => w.id !== targetWord.id)
-          : ALL_WORDS_LIST.filter((w) => w.id !== targetWord.id);
-      const picked = shuffleArray(distractorsPool).slice(0, 3);
+      const sourcePool =
+        choicesPool && choicesPool.length >= 4
+          ? choicesPool
+          : wordsPool.length >= 4
+          ? wordsPool
+          : ALL_WORDS_LIST;
+      const targetEsNorm = targetWord.es.trim().toLowerCase();
+      const targetKoNorm = targetWord.ko.trim().toLowerCase();
+      const candidates = shuffleArray(
+        sourcePool.filter(
+          (w) =>
+            w.id !== targetWord.id &&
+            w.es.trim().toLowerCase() !== targetEsNorm &&
+            w.ko.trim().toLowerCase() !== targetKoNorm
+        )
+      );
+      const picked: VocabWord[] = [];
+      const seenEs = new Set<string>([targetEsNorm]);
+      const seenKo = new Set<string>([targetKoNorm]);
+      for (const c of candidates) {
+        if (picked.length >= 3) break;
+        const cEs = c.es.trim().toLowerCase();
+        const cKo = c.ko.trim().toLowerCase();
+        if (seenEs.has(cEs) || seenKo.has(cKo)) continue;
+        seenEs.add(cEs);
+        seenKo.add(cKo);
+        picked.push(c);
+      }
       return shuffleArray([targetWord, ...picked]);
     };
 
@@ -138,7 +171,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     setQuestions(shuffleArray([...forwardQs, ...reverseQs]));
     setCurrentIdx(0);
     resetQuestionState();
-  }, [wordsPool, shuffleSeed, internalShuffleTick, resetQuestionState]);
+  }, [wordsPool, choicesPool, shuffleSeed, internalShuffleTick, resetQuestionState]);
 
   useEffect(() => {
     if (mode === 'write' && isActiveView && !answered) {
@@ -163,8 +196,43 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         correct ? 'speed-correct' : 'wrong',
         curQ.word.es
       );
+      onAnswerResult?.(curQ.word, correct);
     },
-    [curQ, answered]
+    [curQ, answered, onAnswerResult]
+  );
+
+  const evaluateAnswer = useCallback(
+    (
+      userVal: string,
+      word: VocabWord,
+      dir: QuestionDirection
+    ): { isCorrect: boolean; missingTilde: boolean } => {
+      if (!strictExactMatch) {
+        return dir === 'meaning-to-term'
+          ? checkTermAnswer(userVal, word, lang)
+          : checkMeaningAnswer(userVal, word, lang);
+      }
+
+      const trimmed = userVal.trim();
+      if (!trimmed) return { isCorrect: false, missingTilde: false };
+
+      if (dir === 'meaning-to-term') {
+        const expected = word.es.trim();
+        const exactOk = trimmed === expected;
+        const stripAccents = (s: string) =>
+          s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const missingTilde =
+          !exactOk &&
+          stripAccents(trimmed).toLowerCase() ===
+            stripAccents(expected).toLowerCase() &&
+          trimmed.toLowerCase() !== expected.toLowerCase();
+        return { isCorrect: exactOk, missingTilde };
+      } else {
+        const expected = word.ko.trim();
+        return { isCorrect: trimmed === expected, missingTilde: false };
+      }
+    },
+    [strictExactMatch, lang]
   );
 
   const handleCheckWrite = useCallback(() => {
@@ -174,10 +242,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       return;
     }
 
-    const result =
-      curQ.dir === 'meaning-to-term'
-        ? checkTermAnswer(writeInputVal, curQ.word, lang)
-        : checkMeaningAnswer(writeInputVal, curQ.word, lang);
+    const result = evaluateAnswer(writeInputVal, curQ.word, curQ.dir);
 
     setIsCorrect(result.isCorrect);
     setMissingTilde(result.missingTilde);
@@ -190,7 +255,8 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     } else {
       playFeedbackAndSpeak('wrong', curQ.word.es);
     }
-  }, [curQ, answered, writeInputVal, lang]);
+    onAnswerResult?.(curQ.word, result.isCorrect);
+  }, [curQ, answered, writeInputVal, evaluateAnswer, onAnswerResult]);
 
   const handleCheckBonusSpelling = useCallback(() => {
     if (!curQ || !bonusInputVal.trim()) {
@@ -198,7 +264,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       return;
     }
 
-    const result = checkTermAnswer(bonusInputVal, curQ.word, lang);
+    const result = evaluateAnswer(bonusInputVal, curQ.word, 'meaning-to-term');
     setBonusChecked(true);
     setBonusCorrect(result.isCorrect);
     setBonusMissingTilde(result.missingTilde);
@@ -209,7 +275,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     } else {
       playFeedbackAndSpeak('wrong', curQ.word.es);
     }
-  }, [curQ, bonusInputVal, lang]);
+  }, [curQ, bonusInputVal, evaluateAnswer]);
 
   const handleNextQuestion = useCallback(() => {
     if (questions.length === 0) return;
@@ -277,11 +343,12 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       const isBonusFocused = activeEl === bonusInputRef.current;
       const isWriteFocused = activeEl === writeInputRef.current;
 
-      // 1~7 tilde insertion while typing Spanish (bonus input or 한➔스 write input)
+      // 1~7 tilde insertion while typing Spanish (disabled when allowDigitTyping is true so users can type "1 Samuel", "2 Reyes", "3 Juan")
       const isSpanishInput =
         isBonusFocused || (isWriteFocused && curQ.dir === 'meaning-to-term');
 
       if (
+        !allowDigitTyping &&
         isSpanishInput &&
         isTyping &&
         !e.ctrlKey &&
@@ -365,7 +432,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         } else if (keyLower === 'h' || e.key === 'ㅎ') {
           e.preventDefault();
           setShowAnswerHint((prev) => !prev);
-        } else if (keyLower === 'c' || e.key === 'ㅊ') {
+        } else if (!hideFocusButton && (keyLower === 'c' || e.key === 'ㅊ')) {
           e.preventDefault();
           onToggleFocus(curQ.word.id);
         }
@@ -390,6 +457,8 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     handleNextQuestion,
     handleCheckWrite,
     onToggleFocus,
+    hideFocusButton,
+    allowDigitTyping,
   ]);
 
   if (!curQ) {
@@ -529,24 +598,26 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             <span className="font-mono text-[11px] opacity-75">(H)</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onToggleFocus(curQ.word.id)}
-            title={t.moveToFocusTooltip}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer ${
-              inFocus
-                ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200'
-                : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <Bookmark
-              className={`w-3.5 h-3.5 ${
-                inFocus ? 'fill-amber-500 text-amber-600 dark:text-amber-400' : ''
+          {!hideFocusButton && (
+            <button
+              type="button"
+              onClick={() => onToggleFocus(curQ.word.id)}
+              title={t.moveToFocusTooltip}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer ${
+                inFocus
+                  ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200'
+                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
               }`}
-            />
-            <span>{inFocus ? '집중 학습 추가됨' : '집중 학습 추가'}</span>
-            <span className="font-mono text-[11px] opacity-75">(C)</span>
-          </button>
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 ${
+                  inFocus ? 'fill-amber-500 text-amber-600 dark:text-amber-400' : ''
+                }`}
+              />
+              <span>{inFocus ? '집중 학습 추가됨' : '집중 학습 추가'}</span>
+              <span className="font-mono text-[11px] opacity-75">(C)</span>
+            </button>
+          )}
         </div>
 
         {/* Inline Answer Reveal Panel */}
@@ -676,12 +747,20 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                   type="button"
                   disabled={answered}
                   onClick={() => insertCharToInput('write', ch)}
-                  title={`${ch} 입력 (단축키: ${idx + 1})`}
-                  className="relative w-11 h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-extrabold text-base flex items-center justify-center pt-1.5 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
+                  title={
+                    allowDigitTyping
+                      ? `${ch} 클릭 입력`
+                      : `${ch} 입력 (단축키: ${idx + 1})`
+                  }
+                  className={`relative w-11 h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-extrabold text-base flex items-center justify-center transition-transform active:scale-95 cursor-pointer disabled:opacity-50 ${
+                    allowDigitTyping ? '' : 'pt-1.5'
+                  }`}
                 >
-                  <span className="absolute top-1 left-1.5 text-[10px] font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
-                    {idx + 1}
-                  </span>
+                  {!allowDigitTyping && (
+                    <span className="absolute top-1 left-1.5 text-[10px] font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
+                      {idx + 1}
+                    </span>
+                  )}
                   {ch}
                 </button>
               ))}
@@ -749,23 +828,25 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             </div>
 
             {/* Move to Focus Study Checkbox */}
-            <label
-              title={t.moveToFocusTooltip}
-              className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer select-none shrink-0 transition-colors ${
-                inFocus
-                  ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-400 text-amber-900 dark:text-amber-200'
-                  : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={inFocus}
-                onChange={() => onToggleFocus(curQ.word.id)}
-                className="w-4 h-4 accent-amber-500 cursor-pointer"
-              />
-              <Bookmark className="w-3.5 h-3.5" />
-              <span>{t.moveToFocusLabel} (C)</span>
-            </label>
+            {!hideFocusButton && (
+              <label
+                title={t.moveToFocusTooltip}
+                className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer select-none shrink-0 transition-colors ${
+                  inFocus
+                    ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-400 text-amber-900 dark:text-amber-200'
+                    : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={inFocus}
+                  onChange={() => onToggleFocus(curQ.word.id)}
+                  className="w-4 h-4 accent-amber-500 cursor-pointer"
+                />
+                <Bookmark className="w-3.5 h-3.5" />
+                <span>{t.moveToFocusLabel} (C)</span>
+              </label>
+            )}
           </div>
         </div>
       )}
@@ -816,12 +897,20 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 key={ch}
                 type="button"
                 onClick={() => insertCharToInput('bonus', ch)}
-                title={`${ch} 입력 (단축키: ${idx + 1})`}
-                className="relative w-10 h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-900 dark:text-white font-extrabold text-sm flex items-center justify-center pt-1 cursor-pointer"
+                title={
+                  allowDigitTyping
+                    ? `${ch} 클릭 입력`
+                    : `${ch} 입력 (단축키: ${idx + 1})`
+                }
+                className={`relative w-10 h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-900 dark:text-white font-extrabold text-sm flex items-center justify-center cursor-pointer ${
+                  allowDigitTyping ? '' : 'pt-1'
+                }`}
               >
-                <span className="absolute top-0.5 left-1 text-[9px] font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
-                  {idx + 1}
-                </span>
+                {!allowDigitTyping && (
+                  <span className="absolute top-0.5 left-1 text-[9px] font-mono font-extrabold text-indigo-600 dark:text-indigo-400">
+                    {idx + 1}
+                  </span>
+                )}
                 {ch}
               </button>
             ))}

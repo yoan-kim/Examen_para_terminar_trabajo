@@ -14,11 +14,18 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 // Gemini TTS model & voice configuration
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const TTS_VOICE_NAME = 'Kore';
+const ALLOWLIST_FALLBACK_ORIGIN = 'https://translate.googleapis.com';
 
-// Server-side LRU cache for conditioned WAV buffers (covers all 1,200 vocab words + phrases)
+interface CachedAudioEntry {
+  buffer: Buffer;
+  contentType: string;
+  engine: string;
+}
+
+// Server-side LRU cache for conditioned audio buffers (covers all 1,200 vocab words + phrases)
 const MAX_CACHE_ENTRIES = 1500;
-const wavCache = new Map<string, Buffer>();
-const inFlightRequests = new Map<string, Promise<Buffer>>();
+const audioCache = new Map<string, CachedAudioEntry>();
+const inFlightRequests = new Map<string, Promise<CachedAudioEntry>>();
 
 // Simple concurrency limiter to protect upstream Gemini API during round prefetch bursts
 const MAX_CONCURRENT_TTS = 4;
@@ -77,24 +84,24 @@ function sanitizeSpanishInput(raw: string): string {
     .trim();
 }
 
-function setCacheEntry(key: string, wav: Buffer): void {
-  if (wavCache.has(key)) {
-    wavCache.delete(key);
-  } else if (wavCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = wavCache.keys().next().value;
+function setCacheEntry(key: string, entry: CachedAudioEntry): void {
+  if (audioCache.has(key)) {
+    audioCache.delete(key);
+  } else if (audioCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = audioCache.keys().next().value;
     if (oldestKey !== undefined) {
-      wavCache.delete(oldestKey);
+      audioCache.delete(oldestKey);
     }
   }
-  wavCache.set(key, wav);
+  audioCache.set(key, entry);
 }
 
-function getCacheEntry(key: string): Buffer | undefined {
-  const hit = wavCache.get(key);
+function getCacheEntry(key: string): CachedAudioEntry | undefined {
+  const hit = audioCache.get(key);
   if (!hit) return undefined;
   // Refresh LRU order
-  wavCache.delete(key);
-  wavCache.set(key, hit);
+  audioCache.delete(key);
+  audioCache.set(key, hit);
   return hit;
 }
 
@@ -312,35 +319,85 @@ async function synthesizeSpanishWavOnce(cleanText: string): Promise<Buffer> {
   return conditionWavForBluetooth(rawWav);
 }
 
-async function generateSpanishWavWithRetry(cleanText: string): Promise<Buffer> {
+async function fetchAllowlistedSpanishMp3(cleanText: string): Promise<Buffer> {
+  const targetUrl = `${ALLOWLIST_FALLBACK_ORIGIN}/translate_tts?ie=UTF-8&client=gtx&tl=es-419&q=${encodeURIComponent(
+    cleanText
+  )}`;
+  const upstream = await fetch(targetUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    },
+  });
+  if (!upstream.ok) {
+    throw new Error(`Fallback TTS upstream returned ${upstream.status}`);
+  }
+  const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('audio')) {
+    throw new Error(`Fallback TTS upstream returned non-audio: ${ct}`);
+  }
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  if (buf.length < 128) {
+    throw new Error('Fallback TTS upstream returned empty audio');
+  }
+  return buf;
+}
+
+async function generateSpanishAudioWithFallback(
+  cleanText: string
+): Promise<CachedAudioEntry> {
   await acquireTtsSlot();
   try {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await synthesizeSpanishWavOnce(cleanText);
-      } catch (err: unknown) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isTransient =
-          msg.includes('429') ||
-          msg.includes('500') ||
-          msg.includes('503') ||
-          msg.includes('UNAVAILABLE') ||
-          msg.includes('RESOURCE_EXHAUSTED');
-        if (!isTransient || attempt === 1) {
-          throw err;
+    // 1. Primary: Gemini Native Studio TTS (with 1 transient retry)
+    const hasKey = Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    );
+    if (hasKey) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const wav = await synthesizeSpanishWavOnce(cleanText);
+          return {
+            buffer: wav,
+            contentType: 'audio/wav',
+            engine: TTS_MODEL,
+          };
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isTransient =
+            msg.includes('429') ||
+            msg.includes('500') ||
+            msg.includes('503') ||
+            msg.includes('UNAVAILABLE') ||
+            msg.includes('RESOURCE_EXHAUSTED');
+          if (!isTransient || attempt === 1) {
+            console.warn(
+              '[Server TTS] Gemini failed, switching to neural MP3 proxy:',
+              msg
+            );
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
         }
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
       }
     }
-    throw lastError;
+
+    // 2. Fallback: Allowlisted Latin American Spanish MP3 proxy
+    const mp3 = await fetchAllowlistedSpanishMp3(cleanText);
+    return {
+      buffer: mp3,
+      contentType: 'audio/mpeg',
+      engine: 'latam-neural-proxy',
+    };
   } finally {
     releaseTtsSlot();
   }
 }
 
-async function getOrSynthesizeSpanishWav(cleanText: string): Promise<Buffer> {
+async function getOrSynthesizeSpanishAudio(
+  cleanText: string
+): Promise<CachedAudioEntry> {
   const cacheKey = cleanText.toLowerCase();
   const cached = getCacheEntry(cacheKey);
   if (cached) return cached;
@@ -348,10 +405,10 @@ async function getOrSynthesizeSpanishWav(cleanText: string): Promise<Buffer> {
   const existingPromise = inFlightRequests.get(cacheKey);
   if (existingPromise) return existingPromise;
 
-  const promise = generateSpanishWavWithRetry(cleanText)
-    .then((wav) => {
-      setCacheEntry(cacheKey, wav);
-      return wav;
+  const promise = generateSpanishAudioWithFallback(cleanText)
+    .then((entry) => {
+      setCacheEntry(cacheKey, entry);
+      return entry;
     })
     .finally(() => {
       inFlightRequests.delete(cacheKey);
@@ -370,7 +427,7 @@ async function startServer() {
       ok: true,
       engine: TTS_MODEL,
       voice: TTS_VOICE_NAME,
-      cachedWords: wavCache.size,
+      cachedWords: audioCache.size,
       hasApiKey: Boolean(
         process.env.GEMINI_API_KEY &&
           process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
@@ -398,21 +455,16 @@ async function startServer() {
     }
 
     try {
-      const wavBuffer = await getOrSynthesizeSpanishWav(cleanText);
-      res.setHeader('Content-Type', 'audio/wav');
-      res.setHeader('Content-Length', String(wavBuffer.length));
+      const entry = await getOrSynthesizeSpanishAudio(cleanText);
+      res.setHeader('Content-Type', entry.contentType);
+      res.setHeader('Content-Length', String(entry.buffer.length));
       res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-      res.setHeader('X-TTS-Engine', TTS_MODEL);
-      res.status(200).send(wavBuffer);
+      res.setHeader('X-TTS-Engine', entry.engine);
+      res.status(200).send(entry.buffer);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'TTS synthesis failed';
       console.error('[TTS API Error]', message);
-      const status = message.includes('GEMINI_API_KEY')
-        ? 503
-        : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-        ? 429
-        : 502;
-      res.status(status).json({ error: message });
+      res.status(502).json({ error: message });
     }
   });
 

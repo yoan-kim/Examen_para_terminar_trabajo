@@ -20,6 +20,8 @@ import {
   Volume2,
   VolumeX,
   Layers,
+  BookMarked,
+  BookOpen,
 } from 'lucide-react';
 import { AppLanguage, I18N } from './data/i18n';
 import {
@@ -38,8 +40,17 @@ import { ShortcutModal } from './components/ShortcutModal';
 import { FireworksOverlay } from './components/FireworksOverlay';
 import { LiveSheetView } from './components/LiveSheetView';
 import { LevelSelectView } from './components/LevelSelectView';
+import { MyVocabView } from './components/MyVocabView';
+import { BibleVocabView } from './components/BibleVocabView';
 
-type ActiveTab = 'speed' | 'write' | 'list' | 'focus' | 'exam';
+type ActiveTab =
+  | 'speed'
+  | 'write'
+  | 'list'
+  | 'focus'
+  | 'exam'
+  | 'myvocab'
+  | 'bible';
 
 const FOCUS_STORAGE_KEY = 'es_focus_ids_v3';
 const SCORES_STORAGE_KEY = 'es_round_best_scores_v1';
@@ -149,6 +160,13 @@ export default function App() {
   });
   const { isAdvancedMode, toggleAdvancedMode } = useAdvancedStudy();
   const { sfxEnabled, toggleSfx } = useSoundEffects();
+
+  // Hide Advanced-only tabs immediately if Advanced Study Mode is disabled
+  useEffect(() => {
+    if (!isAdvancedMode && (activeTab === 'myvocab' || activeTab === 'bible')) {
+      setActiveTab('speed');
+    }
+  }, [isAdvancedMode, activeTab]);
 
   // Persisted Focus Study word IDs
   const [focusIds, setFocusIds] = useState<number[]>(() => {
@@ -349,6 +367,28 @@ export default function App() {
       tooltip: '누적 실전 고사 모드',
       icon: <Target className="w-4 h-4" />,
     },
+    ...(isAdvancedMode
+      ? [
+          {
+            id: 'myvocab' as ActiveTab,
+            label: '나만의 단어장',
+            tooltip:
+              '고급학습기능 전용: 직접 단어를 기록하고 스피드·철자·전용 오답시험 보기',
+            icon: (
+              <BookMarked className="w-4 h-4 text-amber-500 dark:text-amber-400" />
+            ),
+          },
+          {
+            id: 'bible' as ActiveTab,
+            label: '성경단어',
+            tooltip:
+              '고급학습기능 전용: 성경장(66권)·성경인물(50명) 스페인어 단어장 및 셀프테스트',
+            icon: (
+              <BookOpen className="w-4 h-4 text-amber-500 dark:text-amber-400" />
+            ),
+          },
+        ]
+      : []),
   ];
 
   if (isSheetRoute) {
@@ -460,7 +500,7 @@ export default function App() {
               title={
                 isAdvancedMode
                   ? '고급학습기능 켜짐 (클릭하여 끄기)'
-                  : '고급학습기능 켜기 (단어별 암기팁 노트 기록 기능 활성화)'
+                  : '고급학습기능 켜기 (나만의 단어장·성경단어 탭 및 암기팁 노트 활성화)'
               }
               className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
                 isAdvancedMode
@@ -603,8 +643,12 @@ export default function App() {
               </button>
             </div>
 
-            {/* 5 Mode Tabs */}
-            <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-slate-200/90 dark:bg-slate-800">
+            {/* Mode Tabs (5 default tabs; "나만의 단어장" & "성경단어" appear only when Advanced Mode is ON) */}
+            <div
+              className={`grid gap-1 p-1 rounded-2xl bg-slate-200/90 dark:bg-slate-800 ${
+                isAdvancedMode ? 'grid-cols-4 sm:grid-cols-7' : 'grid-cols-5'
+              }`}
+            >
               {tabs.map((tab) => {
                 const active = activeTab === tab.id;
                 return (
@@ -616,13 +660,15 @@ export default function App() {
                       setShuffleSeed((prev) => prev + 1);
                     }}
                     title={tab.tooltip}
-                    className={`min-h-[42px] px-1.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[42px] px-1.5 py-2 rounded-xl text-xs sm:text-[13px] font-extrabold flex items-center justify-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <span className="hidden sm:inline-flex">{tab.icon}</span>
+                    <span className="hidden md:inline-flex shrink-0">
+                      {tab.icon}
+                    </span>
                     <span className="truncate">{tab.label}</span>
                   </button>
                 );
@@ -634,8 +680,9 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>
-                    고급학습기능 활성화됨 — 각 단어의 정답 확인 후 나만의
-                    &apos;암기팁 노트&apos;를 단어별로 기록할 수 있습니다.
+                    고급학습기능 활성화됨 — 「나만의 단어장」·「성경단어」 탭과
+                    단어별 &apos;암기팁 노트&apos; 기록 기능을 사용할 수
+                    있습니다.
                   </span>
                 </div>
                 <button
@@ -712,6 +759,20 @@ export default function App() {
                   onSaveRoundScore={handleSaveRoundScore}
                   onOpenSheetView={() => setIsSheetRoute(true)}
                   isActiveView={activeTab === 'exam' && !shortcutOpen}
+                />
+              )}
+
+              {activeTab === 'myvocab' && isAdvancedMode && (
+                <MyVocabView
+                  lang={lang}
+                  isActiveView={activeTab === 'myvocab' && !shortcutOpen}
+                />
+              )}
+
+              {activeTab === 'bible' && isAdvancedMode && (
+                <BibleVocabView
+                  lang={lang}
+                  isActiveView={activeTab === 'bible' && !shortcutOpen}
                 />
               )}
             </div>
