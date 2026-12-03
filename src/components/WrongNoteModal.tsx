@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X,
   Volume2,
@@ -46,19 +46,31 @@ export const WrongNoteModal: React.FC<WrongNoteModalProps> = ({
 }) => {
   const t = I18N[lang];
   const [subTab, setSubTab] = useState<ModalTab>('list');
+  const [quizShuffleSeed, setQuizShuffleSeed] = useState(0);
+  const [transitionNotice, setTransitionNotice] = useState<string | null>(null);
   const [maskTerm, setMaskTerm] = useState(false);
   const [maskMeaning, setMaskMeaning] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
 
   // Reset tab & masking state when opened
   useEffect(() => {
     if (isOpen) {
       setSubTab('list');
+      setQuizShuffleSeed(0);
+      setTransitionNotice(null);
       setMaskTerm(false);
       setMaskMeaning(false);
       setRevealedIds({});
     }
   }, [isOpen]);
+
+  // Auto-dismiss transition notice
+  useEffect(() => {
+    if (!transitionNotice) return;
+    const timer = window.setTimeout(() => setTransitionNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [transitionNotice]);
 
   // Deduplicated wrong words for re-study quiz modes
   const uniqueWrongWords = useMemo(() => {
@@ -264,7 +276,12 @@ export const WrongNoteModal: React.FC<WrongNoteModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1">
+        <div ref={modalBodyRef} className="p-4 sm:p-6 overflow-y-auto flex-1">
+          {transitionNotice && (
+            <div className="mb-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-300 dark:border-indigo-700 px-3.5 py-2.5 text-center text-xs sm:text-sm font-extrabold text-indigo-800 dark:text-indigo-200">
+              {transitionNotice}
+            </div>
+          )}
           {wrongList.length === 0 ? (
             <div className="py-10 text-center text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
               {t.examPerfectMsg}
@@ -402,6 +419,7 @@ export const WrongNoteModal: React.FC<WrongNoteModalProps> = ({
             </div>
           ) : subTab === 'speed' ? (
             <QuizEngine
+              key="wrong-speed"
               mode="speed"
               wordsPool={uniqueWrongWords}
               lang={lang}
@@ -410,9 +428,19 @@ export const WrongNoteModal: React.FC<WrongNoteModalProps> = ({
               focusIds={focusIds}
               onToggleFocus={onToggleFocus}
               isActiveView={isOpen && subTab === 'speed'}
+              shuffleSeed={quizShuffleSeed}
+              onCompleteAllQuestions={() => {
+                setSubTab('write');
+                setQuizShuffleSeed((prev) => prev + 1);
+                setTransitionNotice(
+                  '✅ 오답 스피드 학습을 완료했습니다! 오답 철자 학습으로 이어서 진행합니다.'
+                );
+                modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           ) : (
             <QuizEngine
+              key="wrong-write"
               mode="write"
               wordsPool={uniqueWrongWords}
               lang={lang}
@@ -421,6 +449,10 @@ export const WrongNoteModal: React.FC<WrongNoteModalProps> = ({
               focusIds={focusIds}
               onToggleFocus={onToggleFocus}
               isActiveView={isOpen && subTab === 'write'}
+              shuffleSeed={quizShuffleSeed}
+              onCompleteAllQuestions={() => {
+                setQuizShuffleSeed((prev) => prev + 1);
+              }}
             />
           )}
         </div>

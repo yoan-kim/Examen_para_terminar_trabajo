@@ -358,7 +358,10 @@ export const ExamView: React.FC<ExamViewProps> = ({
       if (activeEl && activeEl.tagName === 'TEXTAREA') {
         return;
       }
-      const isTyping = activeEl && activeEl.tagName === 'INPUT';
+      const isTyping =
+        activeEl instanceof HTMLInputElement &&
+        activeEl.type !== 'checkbox' &&
+        activeEl.type !== 'radio';
       const isChoiceQ = curQ.qType.endsWith('-choice');
 
       // 1~7 tilde while typing Spanish (meaning-to-term-write)
@@ -395,12 +398,24 @@ export const ExamView: React.FC<ExamViewProps> = ({
         }
       }
 
-      // Enter
-      if (e.key === 'Enter') {
+      // Space: Advance to next question on 4-choice exam questions
+      if (
+        isChoiceQ &&
+        stepAnswered &&
+        !isTyping &&
+        (e.key === ' ' || e.code === 'Space')
+      ) {
+        e.preventDefault();
+        handleNextExamQuestion();
+        return;
+      }
+
+      // Enter: Submit & advance on write (typing) exam questions
+      if (e.key === 'Enter' && !isChoiceQ) {
         e.preventDefault();
         if (stepAnswered) {
           handleNextExamQuestion();
-        } else if (!isChoiceQ && inputVal.trim()) {
+        } else if (inputVal.trim()) {
           handleSubmitWrite();
         }
         return;
@@ -1060,7 +1075,10 @@ export const ExamView: React.FC<ExamViewProps> = ({
                 key={choice.id}
                 type="button"
                 disabled={stepAnswered}
-                onClick={() => handleSelectChoice(choice)}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleSelectChoice(choice);
+                }}
                 title={`${idx + 1}번 보기 선택 (단축키: ${idx + 1})`}
                 className={`w-full min-h-[52px] px-4 py-3 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-3 transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
               >
@@ -1122,7 +1140,10 @@ export const ExamView: React.FC<ExamViewProps> = ({
               <input
                 type="checkbox"
                 checked={inFocus}
-                onChange={() => onToggleFocus(curQ.word.id)}
+                onChange={(e) => {
+                  e.currentTarget.blur();
+                  onToggleFocus(curQ.word.id);
+                }}
                 className="w-4 h-4 accent-amber-500 cursor-pointer"
               />
               <Bookmark className="w-3.5 h-3.5" />
@@ -1143,11 +1164,18 @@ export const ExamView: React.FC<ExamViewProps> = ({
         {stepAnswered && (
           <button
             type="button"
-            onClick={handleNextExamQuestion}
-            title="다음 고사 문제로 이동 (단축키: Enter)"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleNextExamQuestion();
+            }}
+            title={
+              isWriteQ
+                ? '다음 고사 문제로 이동 (단축키: Enter)'
+                : '다음 고사 문제로 이동 (단축키: Space)'
+            }
             className="flex-1 min-h-[50px] py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
           >
-            <span>{t.nextQuestionBtn}</span>
+            <span>{isWriteQ ? t.nextQuestionBtn : '다음 문제 (Space)'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         )}
