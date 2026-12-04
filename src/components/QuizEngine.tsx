@@ -91,6 +91,14 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const [selectedChoiceId, setSelectedChoiceId] = useState<number | null>(null);
   const [showAnswerHint, setShowAnswerHint] = useState(false);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [correctToast, setCorrectToast] = useState<{
+    id: number;
+    term: string;
+    meaning: string;
+  } | null>(null);
+  const correctToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   // Write mode input state
   const [writeInputVal, setWriteInputVal] = useState('');
@@ -185,6 +193,52 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
   const curQ = questions[currentIdx];
 
+  const clearCorrectToast = useCallback(() => {
+    if (correctToastTimerRef.current) {
+      clearTimeout(correctToastTimerRef.current);
+      correctToastTimerRef.current = null;
+    }
+    setCorrectToast(null);
+  }, []);
+
+  const showCorrectToast = useCallback((term: string, meaning: string) => {
+    if (correctToastTimerRef.current) {
+      clearTimeout(correctToastTimerRef.current);
+    }
+    setCorrectToast({ id: Date.now(), term, meaning });
+    correctToastTimerRef.current = setTimeout(() => {
+      correctToastTimerRef.current = null;
+      setCorrectToast(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (correctToastTimerRef.current) {
+        clearTimeout(correctToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleNextQuestion = useCallback(() => {
+    if (questions.length === 0) return;
+    if (currentIdx + 1 >= questions.length) {
+      if (onCompleteAllQuestions) {
+        onCompleteAllQuestions();
+      } else {
+        setInternalShuffleTick((prev) => prev + 1);
+      }
+      return;
+    }
+    setCurrentIdx((prev) => prev + 1);
+    resetQuestionState();
+  }, [
+    questions.length,
+    currentIdx,
+    onCompleteAllQuestions,
+    resetQuestionState,
+  ]);
+
   const handlePreselectChoice = useCallback(
     (choiceWord: VocabWord) => {
       if (!curQ || answered) return;
@@ -196,19 +250,35 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
   const gradeChoice = useCallback(
     (chosen: VocabWord) => {
       if (!curQ || answered) return;
-      setSelectedChoiceId(chosen.id);
       const correct = chosen.id === curQ.word.id;
-      setIsCorrect(correct);
+
+      if (correct) {
+        const curDisp = getWordDisplay(curQ.word, lang);
+        playFeedbackAndSpeak('speed-correct', curQ.word.es);
+        onAnswerResult?.(curQ.word, true);
+        showCorrectToast(curDisp.term, curDisp.meaning);
+        handleNextQuestion();
+        return;
+      }
+
+      clearCorrectToast();
+      setSelectedChoiceId(chosen.id);
+      setIsCorrect(false);
       setAnswered(true);
       setShowAnswerHint(false);
       setTermUnmasked(false);
-      playFeedbackAndSpeak(
-        correct ? 'speed-correct' : 'wrong',
-        curQ.word.es
-      );
-      onAnswerResult?.(curQ.word, correct);
+      playFeedbackAndSpeak('wrong', curQ.word.es);
+      onAnswerResult?.(curQ.word, false);
     },
-    [curQ, answered, onAnswerResult]
+    [
+      curQ,
+      answered,
+      lang,
+      onAnswerResult,
+      showCorrectToast,
+      clearCorrectToast,
+      handleNextQuestion,
+    ]
   );
 
   const handleGradeSelectedChoice = useCallback(() => {
@@ -294,25 +364,6 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
     }
   }, [curQ, bonusInputVal, evaluateAnswer]);
 
-  const handleNextQuestion = useCallback(() => {
-    if (questions.length === 0) return;
-    if (currentIdx + 1 >= questions.length) {
-      if (onCompleteAllQuestions) {
-        onCompleteAllQuestions();
-      } else {
-        setInternalShuffleTick((prev) => prev + 1);
-      }
-      return;
-    }
-    setCurrentIdx((prev) => prev + 1);
-    resetQuestionState();
-  }, [
-    questions.length,
-    currentIdx,
-    onCompleteAllQuestions,
-    resetQuestionState,
-  ]);
-
   const handlePrevQuestion = useCallback(() => {
     if (currentIdx > 0) {
       setCurrentIdx((prev) => prev - 1);
@@ -356,7 +407,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       if (activeEl && activeEl.tagName === 'TEXTAREA') {
         return;
       }
-      const isTyping = activeEl && activeEl.tagName === 'INPUT';
+      const isTyping =
+        activeEl instanceof HTMLInputElement &&
+        activeEl.type !== 'checkbox' &&
+        activeEl.type !== 'radio';
       const isBonusFocused = activeEl === bonusInputRef.current;
       const isWriteFocused = activeEl === writeInputRef.current;
 
@@ -542,6 +596,22 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         </span>
       </div>
 
+      {/* Correct Answer Toast (shown briefly when Speed Quiz auto-advances) */}
+      {correctToast && (
+        <div
+          key={correctToast.id}
+          role="status"
+          aria-live="polite"
+          className="rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border-2 border-emerald-400 dark:border-emerald-600 px-3.5 py-2.5 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-200 shadow-xs"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>{t.correctTitle}</span>
+          <span className="text-emerald-700 dark:text-emerald-300 font-bold">
+            {correctToast.term} = {correctToast.meaning}
+          </span>
+        </div>
+      )}
+
       {/* Notice Toast if user presses Prev on first item */}
       {noticeMsg && (
         <div className="rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 px-3 py-2 text-center text-xs font-bold text-amber-800 dark:text-amber-300">
@@ -717,11 +787,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 onClick={(e) => {
                   e.currentTarget.blur();
                   if (!answered) {
-                    if (!isAdvancedMode) {
-                      gradeChoice(choice);
-                    } else {
-                      handlePreselectChoice(choice);
-                    }
+                    gradeChoice(choice);
                   } else if (isMaskedTargetChoice) {
                     setTermUnmasked(true);
                   }
@@ -729,9 +795,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 title={
                   isMaskedTargetChoice
                     ? t.touchToRevealTooltip
-                    : !isAdvancedMode
-                    ? `${idx + 1}번 보기 선택 (클릭·터치 즉시 채점 / 키보드 ${idx + 1} 후 Space 채점)`
-                    : `${idx + 1}번 보기 선택 (단축키: ${idx + 1} 후 Space 채점)`
+                    : `${idx + 1}번 보기 선택 (클릭·터치 즉시 채점 / 키보드 ${idx + 1} 후 Space 채점)`
                 }
                 className={`w-full min-h-[52px] px-4 py-3 rounded-xl border-2 text-left font-bold text-sm sm:text-base flex items-center justify-between gap-3 transition-all cursor-pointer disabled:cursor-default ${btnStyle}`}
               >
@@ -773,20 +837,17 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
             );
           })}
 
-          {!answered && (isAdvancedMode || selectedChoiceId !== null) && (
+          {!answered && selectedChoiceId !== null && (
             <button
               type="button"
-              disabled={selectedChoiceId === null}
               onClick={(e) => {
                 e.currentTarget.blur();
                 handleGradeSelectedChoice();
               }}
               title="선택한 보기 채점하기 (단축키: Space)"
-              className="mt-1 w-full min-h-[50px] py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-500 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base transition-all cursor-pointer disabled:cursor-not-allowed"
+              className="mt-1 w-full min-h-[50px] py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base transition-all cursor-pointer"
             >
-              {selectedChoiceId !== null
-                ? '채점하기 (Space)'
-                : '먼저 1~4번 보기를 선택하세요'}
+              채점하기 (Space)
             </button>
           )}
         </div>
@@ -905,6 +966,74 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 <span> = </span>
                 <strong>{display.meaning}</strong>
               </div>
+
+              {/* Wrong-reason comparison explanation in Speed Quiz */}
+              {mode === 'speed' &&
+                !isCorrect &&
+                selectedChoiceId !== null &&
+                (() => {
+                  const chosenWord = curQ.choices.find(
+                    (c) => c.id === selectedChoiceId
+                  );
+                  if (!chosenWord || chosenWord.id === curQ.word.id) {
+                    return null;
+                  }
+                  const chosenDisp = getWordDisplay(chosenWord, lang);
+                  return (
+                    <div className="mt-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-rose-300/80 dark:border-rose-800/80 px-3 py-2 text-xs sm:text-sm space-y-1 text-rose-950 dark:text-rose-100">
+                      <div className="font-extrabold text-rose-700 dark:text-rose-300">
+                        틀린 이유
+                      </div>
+                      {isForward ? (
+                        <>
+                          <p className="font-semibold">
+                            고르신{' '}
+                            <strong className="text-rose-700 dark:text-rose-300">
+                              {chosenDisp.term}
+                            </strong>
+                            의 뜻은{' '}
+                            <strong>&ldquo;{chosenDisp.meaning}&rdquo;</strong>
+                            입니다.
+                          </p>
+                          <p className="font-semibold">
+                            문제의{' '}
+                            <strong>&ldquo;{display.meaning}&rdquo;</strong>에
+                            맞는 정답은{' '}
+                            <strong className="text-emerald-700 dark:text-emerald-300">
+                              {shouldMaskTerm ? '(가려짐)' : display.term}
+                            </strong>
+                            입니다.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-semibold">
+                            고르신{' '}
+                            <strong className="text-rose-700 dark:text-rose-300">
+                              &ldquo;{chosenDisp.meaning}&rdquo;
+                            </strong>
+                            은(는) <strong>{chosenDisp.term}</strong>의
+                            뜻입니다.
+                          </p>
+                          <p className="font-semibold">
+                            문제 단어{' '}
+                            <strong>
+                              {shouldMaskTerm ? '(가려짐)' : display.term}
+                            </strong>
+                            의 올바른 뜻은{' '}
+                            <strong className="text-emerald-700 dark:text-emerald-300">
+                              &ldquo;{display.meaning}&rdquo;
+                            </strong>
+                            입니다.
+                          </p>
+                        </>
+                      )}
+                      <p className="text-[11px] font-bold text-rose-600/90 dark:text-rose-300/80 pt-0.5">
+                        확인 후 Space를 한 번 더 누르면 다음 문제로 넘어갑니다.
+                      </p>
+                    </div>
+                  );
+                })()}
             </div>
 
             {/* Move to Focus Study Checkbox */}
@@ -920,7 +1049,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
                 <input
                   type="checkbox"
                   checked={inFocus}
-                  onChange={() => onToggleFocus(curQ.word.id)}
+                  onChange={(e) => {
+                    e.currentTarget.blur();
+                    onToggleFocus(curQ.word.id);
+                  }}
                   className="w-4 h-4 accent-amber-500 cursor-pointer"
                 />
                 <Bookmark className="w-3.5 h-3.5" />
