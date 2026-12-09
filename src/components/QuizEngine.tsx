@@ -331,6 +331,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
 
     const result = evaluateAnswer(writeInputVal, curQ.word, curQ.dir);
 
+    writeInputRef.current?.blur();
     setIsCorrect(result.isCorrect);
     setMissingTilde(result.missingTilde);
     setAnswered(true);
@@ -409,6 +410,7 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
       }
       const isTyping =
         activeEl instanceof HTMLInputElement &&
+        !activeEl.disabled &&
         activeEl.type !== 'checkbox' &&
         activeEl.type !== 'radio';
       const isBonusFocused = activeEl === bonusInputRef.current;
@@ -466,21 +468,24 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
         }
       }
 
-      // Space: In Speed mode (when not typing in an input), grade selected choice first, then advance to next question
-      if (
-        mode === 'speed' &&
-        !isTyping &&
-        (e.key === ' ' || e.code === 'Space')
-      ) {
-        e.preventDefault();
-        if (!answered) {
-          if (selectedChoiceId !== null) {
-            handleGradeSelectedChoice();
+      // Space: Speed mode (grade selected / next), Write mode (next after grading)
+      if (!isTyping && (e.key === ' ' || e.code === 'Space')) {
+        if (mode === 'speed') {
+          e.preventDefault();
+          if (!answered) {
+            if (selectedChoiceId !== null) {
+              handleGradeSelectedChoice();
+            }
+          } else {
+            handleNextQuestion();
           }
-        } else {
-          handleNextQuestion();
+          return;
         }
-        return;
+        if (mode === 'write' && answered) {
+          e.preventDefault();
+          handleNextQuestion();
+          return;
+        }
       }
 
       // Enter: Submit / Grade or Next
@@ -911,7 +916,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
           {!answered && (
             <button
               type="button"
-              onClick={handleCheckWrite}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleCheckWrite();
+              }}
               title="입력한 답안 확인 (단축키: Enter)"
               className="w-full min-h-[50px] py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-extrabold text-base transition-all cursor-pointer"
             >
@@ -1170,16 +1178,10 @@ export const QuizEngine: React.FC<QuizEngineProps> = ({
               e.currentTarget.blur();
               handleNextQuestion();
             }}
-            title={
-              mode === 'speed'
-                ? '다음 문제로 이동 (단축키: Space 또는 Enter)'
-                : '다음 문제로 이동 (단축키: Enter)'
-            }
+            title="다음 문제로 이동 (단축키: Space 또는 Enter)"
             className="flex-[2] min-h-[48px] px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <span>
-              {mode === 'speed' ? '다음 문제 (Space)' : t.nextQuestionBtn}
-            </span>
+            <span>다음 문제 (Space)</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

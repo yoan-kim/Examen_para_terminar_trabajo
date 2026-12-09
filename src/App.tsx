@@ -149,6 +149,7 @@ export default function App() {
   );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('speed');
+  const [examAutoEntered, setExamAutoEntered] = useState<boolean>(false);
   const [shuffleSeed, setShuffleSeed] = useState<number>(0);
   const [shortcutOpen, setShortcutOpen] = useState<boolean>(false);
   const [isSheetRoute, setIsSheetRoute] = useState<boolean>(() => {
@@ -160,6 +161,13 @@ export default function App() {
   });
   const { isAdvancedMode, toggleAdvancedMode } = useAdvancedStudy();
   const { sfxEnabled, toggleSfx } = useSoundEffects();
+
+  // Clear one-time auto-entered exam notice when switching away from Exam tab
+  useEffect(() => {
+    if (activeTab !== 'exam' && examAutoEntered) {
+      setExamAutoEntered(false);
+    }
+  }, [activeTab, examAutoEntered]);
 
   // Hide Advanced-only tabs immediately if Advanced Study Mode is disabled
   useEffect(() => {
@@ -723,6 +731,8 @@ export default function App() {
                   isActiveView={activeTab === 'write' && !shortcutOpen}
                   shuffleSeed={shuffleSeed}
                   onCompleteAllQuestions={() => {
+                    setExamAutoEntered(true);
+                    setActiveTab('exam');
                     setShuffleSeed((prev) => prev + 1);
                   }}
                 />
@@ -759,6 +769,8 @@ export default function App() {
                   onSaveRoundScore={handleSaveRoundScore}
                   onOpenSheetView={() => setIsSheetRoute(true)}
                   isActiveView={activeTab === 'exam' && !shortcutOpen}
+                  autoEnteredFromWrite={examAutoEntered}
+                  onConsumeAutoEntered={() => setExamAutoEntered(false)}
                 />
               )}
 

@@ -78,6 +78,8 @@ interface ExamViewProps {
   onSaveRoundScore: (round: number, score: number) => void;
   onOpenSheetView?: () => void;
   isActiveView: boolean;
+  autoEnteredFromWrite?: boolean;
+  onConsumeAutoEntered?: () => void;
 }
 
 function shuffleArray<T>(arr: T[]): T[] {
@@ -101,6 +103,8 @@ export const ExamView: React.FC<ExamViewProps> = ({
   onSaveRoundScore,
   onOpenSheetView,
   isActiveView,
+  autoEnteredFromWrite = false,
+  onConsumeAutoEntered,
 }) => {
   const t = I18N[lang];
   const levelConfig = LEVEL_CONFIGS[studyLevel];
@@ -144,7 +148,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
     setPassSentInfo(null);
   }, [currentRound, studyLevel, lang]);
 
-  const startExamSession = () => {
+  const startExamSession = useCallback(() => {
     const types: ExamQuestionType[] = [
       'meaning-to-term-write',
       'term-to-meaning-write',
@@ -209,6 +213,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
         });
       });
 
+    onConsumeAutoEntered?.();
     setQuestions(generated);
     setCurrentIdx(0);
     setTotalScore(0);
@@ -224,7 +229,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
     setSelectedChoiceId(null);
     setInputVal('');
     setStage('playing');
-  };
+  }, [currentRound, roundDatabase, t, onConsumeAutoEntered]);
 
   const curQ = questions[currentIdx];
 
@@ -281,6 +286,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
       ? checkTermAnswer(inputVal, curQ.word, lang)
       : checkMeaningAnswer(inputVal, curQ.word, lang);
 
+    inputRef.current?.blur();
     setStepAnswered(true);
     setStepCorrect(result.isCorrect);
     setStepMissingTilde(result.missingTilde);
@@ -349,6 +355,32 @@ export const ExamView: React.FC<ExamViewProps> = ({
     }, 0);
   };
 
+  // Spacebar on Exam Intro screen immediately starts the exam
+  useEffect(() => {
+    if (!isActiveView || stage !== 'intro') return;
+
+    const onIntroKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.tagName === 'TEXTAREA') return;
+      if (
+        activeEl instanceof HTMLInputElement &&
+        !activeEl.disabled &&
+        activeEl.type !== 'checkbox' &&
+        activeEl.type !== 'radio'
+      ) {
+        return;
+      }
+      if (e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        startExamSession();
+      }
+    };
+
+    window.addEventListener('keydown', onIntroKeyDown);
+    return () => window.removeEventListener('keydown', onIntroKeyDown);
+  }, [isActiveView, stage, startExamSession]);
+
   // Keyboard shortcuts during exam
   useEffect(() => {
     if (!isActiveView || stage !== 'playing' || !curQ) return;
@@ -360,6 +392,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
       }
       const isTyping =
         activeEl instanceof HTMLInputElement &&
+        !activeEl.disabled &&
         activeEl.type !== 'checkbox' &&
         activeEl.type !== 'radio';
       const isChoiceQ = curQ.qType.endsWith('-choice');
@@ -398,9 +431,8 @@ export const ExamView: React.FC<ExamViewProps> = ({
         }
       }
 
-      // Space: Advance to next question on 4-choice exam questions
+      // Space: Advance to next question after grading (both 4-choice and write exam questions)
       if (
-        isChoiceQ &&
         stepAnswered &&
         !isTyping &&
         (e.key === ' ' || e.code === 'Space')
@@ -410,7 +442,7 @@ export const ExamView: React.FC<ExamViewProps> = ({
         return;
       }
 
-      // Enter: Submit & advance on write (typing) exam questions
+      // Enter: Submit & secondary advance on write (typing) exam questions
       if (e.key === 'Enter' && !isChoiceQ) {
         e.preventDefault();
         if (stepAnswered) {
@@ -466,6 +498,12 @@ export const ExamView: React.FC<ExamViewProps> = ({
 
     return (
       <div className="py-6 px-2 text-center flex flex-col items-center gap-4">
+        {autoEnteredFromWrite && (
+          <div className="w-full rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 px-4 py-2.5 text-center text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-200">
+            ✅ 철자 학습을 완료했습니다! Space를 눌러 바로 실전 시험을 시작하세요.
+          </div>
+        )}
+
         <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
           <Target className="w-8 h-8" />
         </div>
@@ -493,11 +531,14 @@ export const ExamView: React.FC<ExamViewProps> = ({
 
         <button
           type="button"
-          onClick={startExamSession}
-          title="실전 고사 응시 시작하기"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            startExamSession();
+          }}
+          title="실전 고사 응시 시작하기 (단축키: Space)"
           className="w-full min-h-[52px] py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-extrabold text-base flex items-center justify-center gap-2 transition-all cursor-pointer"
         >
-          <span>{t.startExamBtn}</span>
+          <span>{t.startExamBtn} (Space)</span>
           <ArrowRight className="w-5 h-5" />
         </button>
       </div>
@@ -1034,7 +1075,10 @@ export const ExamView: React.FC<ExamViewProps> = ({
           {!stepAnswered && (
             <button
               type="button"
-              onClick={handleSubmitWrite}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleSubmitWrite();
+              }}
               title="작성한 정답 제출하기 (단축키: Enter)"
               className="w-full min-h-[50px] py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-base cursor-pointer"
             >
@@ -1170,12 +1214,12 @@ export const ExamView: React.FC<ExamViewProps> = ({
             }}
             title={
               isWriteQ
-                ? '다음 고사 문제로 이동 (단축키: Enter)'
+                ? '다음 고사 문제로 이동 (단축키: Space 또는 Enter)'
                 : '다음 고사 문제로 이동 (단축키: Space)'
             }
             className="flex-1 min-h-[50px] py-3.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
           >
-            <span>{isWriteQ ? t.nextQuestionBtn : '다음 문제 (Space)'}</span>
+            <span>다음 문제 (Space)</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         )}
